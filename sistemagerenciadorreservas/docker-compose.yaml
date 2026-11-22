@@ -1,0 +1,175 @@
+services:
+  # ---------------------------------------------------------------------------
+  # FRONT  (Vue buildado + nginx)
+  #   http://localhost:8080
+  #   - serve o SPA com fallback para /index.html (rotas do Vue Router)
+  #   - encaminha /api/<servico>/ para o balanceador de carga
+  # ---------------------------------------------------------------------------
+  front-service:
+    build: front-service
+    ports:
+      - "8080:80"
+    depends_on:
+      load-balancer:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - hotel-network
+
+  # ---------------------------------------------------------------------------
+  # BALANCEADOR DE CARGA  (serviço independente)
+  #   Distribui as chamadas entre as réplicas de usuarios / quartos / reservas.
+  #   Porta 8000 publicada apenas para testes diretos da API e para o
+  #   `npm run serve` do front (ex.: http://localhost:8000/usuarios-service/login)
+  # ---------------------------------------------------------------------------
+  load-balancer:
+    build: load-balancer
+    ports:
+      - "8000:80"
+    depends_on:
+      usuarios-service:
+        condition: service_healthy
+      quartos-service:
+        condition: service_healthy
+      reservas-service:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - hotel-network
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"     # Porta padrão para comunicação
+      - "15672:15672"   # Interface de gerenciamento web
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    networks:
+      - hotel-network
+
+  # ---------------------------------------------------------------------------
+  # MICROSSERVIÇOS (2 réplicas cada, sem porta publicada: o acesso é pelo balanceador)
+  # ---------------------------------------------------------------------------
+  quartos-service:
+    build: quartos-service
+    deploy:
+      replicas: 2
+    environment:
+      DB_HOST: quartos-db
+      DB_USER: root
+      DB_PASSWORD: example
+      DB_NAME: quartos_db
+      RABBITMQ_URL: amqp://rabbitmq
+    depends_on:
+      - quartos-db
+      - rabbitmq
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - hotel-network
+
+  quartos-db:
+    image: mysql:8
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: example
+      MYSQL_DATABASE: quartos_db
+    ports:
+      - "3307:3306"
+    volumes:
+      - quartos_data:/var/lib/mysql
+    networks:
+      - hotel-network
+
+  reservas-service:
+    build: reservas-service
+    deploy:
+      replicas: 2
+    environment:
+      DB_HOST: reservas-db
+      DB_USER: root
+      DB_PASSWORD: example
+      DB_NAME: reservas_db
+      RABBITMQ_URL: amqp://rabbitmq
+      # Chamadas entre serviços também passam pelo balanceador
+      USUARIOS_SERVICE_URL: http://load-balancer/usuarios-service
+      QUARTOS_SERVICE_URL: http://load-balancer/quartos-service
+      # Pagamento abstraído: provedor simulado (veja reservas-service/payments)
+      PAYMENT_PROVIDER: simulated
+    depends_on:
+      - reservas-db
+      - rabbitmq
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - hotel-network
+
+  reservas-db:
+    image: mysql:8
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: example
+      MYSQL_DATABASE: reservas_db
+    ports:
+      - "3308:3306"
+    volumes:
+      - reservas_data:/var/lib/mysql
+    networks:
+      - hotel-network
+
+  usuarios-service:
+    build: usuarios-service
+    deploy:
+      replicas: 2
+    environment:
+      DB_HOST: usuarios-db
+      DB_USER: root
+      DB_PASSWORD: example
+      DB_NAME: usuarios_db
+    depends_on:
+      - usuarios-db
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - hotel-network
+
+  usuarios-db:
+    image: mysql:8
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: example
+      MYSQL_DATABASE: usuarios_db
+    ports:
+      - "3309:3306"
+    volumes:
+      - usuarios_data:/var/lib/mysql
+    networks:
+      - hotel-network
+
+
+volumes:
+  quartos_data:
+  reservas_data:
+  usuarios_data:
+
+
+networks:
+  hotel-network:
+    driver: bridge
