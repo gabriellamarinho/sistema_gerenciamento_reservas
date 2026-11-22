@@ -158,24 +158,4 @@ Serviço próprio em `load-balancer/` (nginx, `least_conn`, healthchecks). Cada 
 
 ---
 
-## 👤 Autoras
-
-<table>
-  <tr>
-    <td align="center">
-      <a href="https://github.com/gabriellamarinho">
-        <img src="https://avatars.githubusercontent.com/u/186753301?v=4" width="100px;" alt="Marilia"/>
-        <br>
-        <b>Marilia Gabriella</b>
-      </a>
-    </td>
-     <td align="center">
-      <a href="https://github.com/Rebecavitoria45">
-        <img src="https://avatars.githubusercontent.com/u/117654851?v=4" width="100px;" alt="Rebeca"/>
-        <br>
-        <b>Rebeca Vitória</b>
-      </a>
-    </td>
-</table>
-
 
