@@ -1,0 +1,192 @@
+# ==================== QUARTOS SERVICE ====================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quartos-service
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: quartos-service
+  template:
+    metadata:
+      labels:
+        app: quartos-service
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: quartos-service
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: quartos-service
+          image: SEU_USUARIO/quartos-service:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+          env:
+            - name: DB_HOST
+              value: "quartos-db"
+            - name: DB_USER
+              value: "root"
+            - name: DB_PASSWORD
+              value: "example"
+            - name: DB_NAME
+              value: "quartos_db"
+            - name: RABBITMQ_URL
+              value: "amqp://rabbitmq"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 25
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: quartos-service
+spec:
+  selector:
+    app: quartos-service
+  ports:
+    - port: 3000
+      targetPort: 3000
+---
+# ==================== RESERVAS SERVICE ====================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reservas-service
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: reservas-service
+  template:
+    metadata:
+      labels:
+        app: reservas-service
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: reservas-service
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: reservas-service
+          image: SEU_USUARIO/reservas-service:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+          env:
+            - name: DB_HOST
+              value: "reservas-db"
+            - name: DB_USER
+              value: "root"
+            - name: DB_PASSWORD
+              value: "example"
+            - name: DB_NAME
+              value: "reservas_db"
+            - name: RABBITMQ_URL
+              value: "amqp://rabbitmq"
+            - name: USUARIOS_SERVICE_URL
+              value: "http://load-balancer/usuarios-service"
+            - name: QUARTOS_SERVICE_URL
+              value: "http://load-balancer/quartos-service"
+            - name: PAYMENT_PROVIDER
+              value: "simulated"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 25
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: reservas-service
+spec:
+  selector:
+    app: reservas-service
+  ports:
+    - port: 3000
+      targetPort: 3000
+---
+# ==================== USUARIOS SERVICE ====================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: usuarios-service
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: usuarios-service
+  template:
+    metadata:
+      labels:
+        app: usuarios-service
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: usuarios-service
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: usuarios-service
+          image: SEU_USUARIO/usuarios-service:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+          env:
+            - name: DB_HOST
+              value: "usuarios-db"
+            - name: DB_USER
+              value: "root"
+            - name: DB_PASSWORD
+              value: "example"
+            - name: DB_NAME
+              value: "usuarios_db"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 25
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: usuarios-service
+spec:
+  selector:
+    app: usuarios-service
+  ports:
+    - port: 3000
+      targetPort: 3000

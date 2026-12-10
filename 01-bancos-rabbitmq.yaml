@@ -1,0 +1,203 @@
+# ==================== RABBITMQ ====================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rabbitmq
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rabbitmq
+  template:
+    metadata:
+      labels:
+        app: rabbitmq
+    spec:
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:3-management
+          ports:
+            - containerPort: 5672
+            - containerPort: 15672
+          env:
+            - name: RABBITMQ_DEFAULT_USER
+              value: "guest"
+            - name: RABBITMQ_DEFAULT_PASS
+              value: "guest"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+spec:
+  selector:
+    app: rabbitmq
+  ports:
+    - name: amqp
+      port: 5672
+      targetPort: 5672
+    - name: management
+      port: 15672
+      targetPort: 15672
+---
+# ==================== QUARTOS DB ====================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: quartos-db-pvc
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quartos-db
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: quartos-db
+  template:
+    metadata:
+      labels:
+        app: quartos-db
+    spec:
+      containers:
+        - name: mysql
+          image: mysql:8
+          ports:
+            - containerPort: 3306
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              value: "example"
+            - name: MYSQL_DATABASE
+              value: "quartos_db"
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: quartos-db-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: quartos-db
+spec:
+  selector:
+    app: quartos-db
+  ports:
+    - port: 3306
+      targetPort: 3306
+---
+# ==================== RESERVAS DB ====================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: reservas-db-pvc
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reservas-db
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: reservas-db
+  template:
+    metadata:
+      labels:
+        app: reservas-db
+    spec:
+      containers:
+        - name: mysql
+          image: mysql:8
+          ports:
+            - containerPort: 3306
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              value: "example"
+            - name: MYSQL_DATABASE
+              value: "reservas_db"
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: reservas-db-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: reservas-db
+spec:
+  selector:
+    app: reservas-db
+  ports:
+    - port: 3306
+      targetPort: 3306
+---
+# ==================== USUARIOS DB ====================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: usuarios-db-pvc
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: usuarios-db
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: usuarios-db
+  template:
+    metadata:
+      labels:
+        app: usuarios-db
+    spec:
+      containers:
+        - name: mysql
+          image: mysql:8
+          ports:
+            - containerPort: 3306
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              value: "example"
+            - name: MYSQL_DATABASE
+              value: "usuarios_db"
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: usuarios-db-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: usuarios-db
+spec:
+  selector:
+    app: usuarios-db
+  ports:
+    - port: 3306
+      targetPort: 3306

@@ -1,0 +1,95 @@
+# ==================== LOAD BALANCER ====================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: load-balancer
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: load-balancer
+  template:
+    metadata:
+      labels:
+        app: load-balancer
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: load-balancer
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: load-balancer
+          image: SEU_USUARIO/load-balancer:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 80
+            initialDelaySeconds: 5
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: load-balancer
+spec:
+  type: NodePort
+  selector:
+    app: load-balancer
+  ports:
+    - port: 80
+      targetPort: 80
+      nodePort: 30081
+---
+# ==================== FRONT SERVICE ====================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: front-service
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: front-service
+  template:
+    metadata:
+      labels:
+        app: front-service
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: front-service
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: front-service
+          image: SEU_USUARIO/front-service:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 5
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: front-service
+spec:
+  type: NodePort
+  selector:
+    app: front-service
+  ports:
+    - port: 80
+      targetPort: 80
+      nodePort: 30080
