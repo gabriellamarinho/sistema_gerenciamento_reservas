@@ -28,7 +28,7 @@ spec:
             - containerPort: 3000
           env:
             - name: DB_HOST
-              value: "quartos-db"
+              value: "mariadb"
             - name: DB_USER
               value: "root"
             - name: DB_PASSWORD
@@ -91,7 +91,7 @@ spec:
             - containerPort: 3000
           env:
             - name: DB_HOST
-              value: "reservas-db"
+              value: "mariadb"
             - name: DB_USER
               value: "root"
             - name: DB_PASSWORD
@@ -160,7 +160,7 @@ spec:
             - containerPort: 3000
           env:
             - name: DB_HOST
-              value: "usuarios-db"
+              value: "mariadb"
             - name: DB_USER
               value: "root"
             - name: DB_PASSWORD
