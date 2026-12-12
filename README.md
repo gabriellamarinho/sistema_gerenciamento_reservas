@@ -25,7 +25,7 @@ O sistema permite realizar:
 Navegador ──► front-service (nginx :8080, SPA Vue + /api/*)
                     │
                     ▼
-            load-balancer (nginx, least_conn)  ──►  2 réplicas de cada microsserviço
+            load-balancer (nginx, round robin)  ──►  2 réplicas de cada microsserviço
                                                       ├─ usuarios-service
                                                       ├─ quartos-service
                                                       └─ reservas-service (+ módulo de pagamentos)
@@ -112,7 +112,7 @@ O `reservas-service` não depende de gateway real: usa a interface `payments/Pay
 
 ## ⚖️ Balanceador de carga
 
-Serviço próprio em `load-balancer/` (nginx, `least_conn`, healthchecks). Cada microsserviço sobe com 2 réplicas (`deploy.replicas` no compose); ajuste conforme necessário.
+Serviço próprio em `load-balancer/` (nginx, round robin, healthchecks). Cada microsserviço sobe com 2 réplicas (`deploy.replicas` no compose); ajuste conforme necessário.
 
 ---
 
