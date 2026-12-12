@@ -22,13 +22,13 @@ spec:
               topologyKey: kubernetes.io/hostname
       containers:
         - name: quartos-service
-          image: SEU_USUARIO/quartos-service:1.0
+          image: reservas/quartos-service:1.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 3000
           env:
             - name: DB_HOST
-              value: "quartos-db"
+              value: "mariadb"
             - name: DB_USER
               value: "root"
             - name: DB_PASSWORD
@@ -55,6 +55,9 @@ kind: Service
 metadata:
   name: quartos-service
 spec:
+  # Headless: o DNS devolve o IP de CADA réplica (e não um IP único),
+  # para o nginx do load-balancer aplicar o algoritmo entre elas.
+  clusterIP: None
   selector:
     app: quartos-service
   ports:
@@ -85,13 +88,13 @@ spec:
               topologyKey: kubernetes.io/hostname
       containers:
         - name: reservas-service
-          image: SEU_USUARIO/reservas-service:1.0
+          image: reservas/reservas-service:1.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 3000
           env:
             - name: DB_HOST
-              value: "reservas-db"
+              value: "mariadb"
             - name: DB_USER
               value: "root"
             - name: DB_PASSWORD
@@ -124,6 +127,9 @@ kind: Service
 metadata:
   name: reservas-service
 spec:
+  # Headless: o DNS devolve o IP de CADA réplica (e não um IP único),
+  # para o nginx do load-balancer aplicar o algoritmo entre elas.
+  clusterIP: None
   selector:
     app: reservas-service
   ports:
@@ -154,13 +160,13 @@ spec:
               topologyKey: kubernetes.io/hostname
       containers:
         - name: usuarios-service
-          image: SEU_USUARIO/usuarios-service:1.0
+          image: reservas/usuarios-service:1.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 3000
           env:
             - name: DB_HOST
-              value: "usuarios-db"
+              value: "mariadb"
             - name: DB_USER
               value: "root"
             - name: DB_PASSWORD
@@ -185,6 +191,8 @@ kind: Service
 metadata:
   name: usuarios-service
 spec:
+  # Headless: o DNS devolve o IP de CADA réplica
+  clusterIP: None
   selector:
     app: usuarios-service
   ports:
