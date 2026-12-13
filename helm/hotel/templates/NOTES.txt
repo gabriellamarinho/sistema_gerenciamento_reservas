@@ -1,0 +1,7 @@
+Sistema implantado no namespace {{ .Release.Namespace }}.
+
+  Endereço (vIP):  http://{{ .Values.vip.address }}/
+  Login inicial:   admin@admin.com / admin123
+
+Acompanhe a distribuição dos Pods (1 por nó):
+  kubectl -n {{ .Release.Namespace }} get pods -o wide

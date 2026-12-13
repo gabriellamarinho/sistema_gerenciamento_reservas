@@ -1,0 +1,181 @@
+{{- $n := int .Values.replicas -}}
+# ===========================================================================
+# MENSAGERIA: RabbitMQ em cluster (3 nós)
+#
+# - A fila de eventos é do tipo "quorum" (declarada pelos serviços com
+#   RABBITMQ_QUEUE_TYPE=quorum): replicada via Raft nos 3 nós, sobrevive à
+#   queda de um deles.
+# - cluster_partition_handling = pause_minority: o lado com maioria (2 nós)
+#   continua funcionando; um nó isolado se pausa até voltar.
+# ===========================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rabbitmq-config
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+data:
+  enabled_plugins: |
+    [rabbitmq_management,rabbitmq_peer_discovery_k8s].
+  rabbitmq.conf: |
+    cluster_formation.peer_discovery_backend = k8s
+    cluster_formation.k8s.host = kubernetes.default.svc.cluster.local
+    cluster_formation.k8s.address_type = hostname
+    cluster_formation.k8s.service_name = rabbitmq-headless
+    cluster_formation.k8s.hostname_suffix = .rabbitmq-headless.{{ .Release.Namespace }}.svc.cluster.local
+    cluster_partition_handling = pause_minority
+    default_user = {{ .Values.rabbitmq.user }}
+    loopback_users.guest = false
+    vm_memory_high_watermark.absolute = 256MiB
+    disk_free_limit.absolute = 64MB
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rabbitmq
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+---
+# Permissão para o plugin de descoberta listar os pares pelo Kubernetes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rabbitmq-peer-discovery
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["endpoints"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rabbitmq-peer-discovery
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rabbitmq-peer-discovery
+subjects:
+  - kind: ServiceAccount
+    name: rabbitmq
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq-headless
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "hotel.selector" "rabbitmq" | nindent 4 }}
+  ports:
+    - { name: epmd, port: 4369 }
+    - { name: amqp, port: 5672 }
+    - { name: dist, port: 25672 }
+---
+# Cada microsserviço conecta no RabbitMQ do próprio nó (internalTrafficPolicy: Local).
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+spec:
+  internalTrafficPolicy: Local
+  selector:
+    {{- include "hotel.selector" "rabbitmq" | nindent 4 }}
+  ports:
+    - { name: amqp, port: 5672 }
+    - { name: management, port: 15672 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rabbitmq
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: rabbitmq
+spec:
+  serviceName: rabbitmq-headless
+  replicas: {{ $n }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "hotel.selector" "rabbitmq" | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "hotel.selector" "rabbitmq" | nindent 8 }}
+    spec:
+      {{- include "hotel.umPorNo" "rabbitmq" | nindent 6 }}
+      serviceAccountName: rabbitmq
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        # O Erlang exige o cookie com permissão 400 e dono rabbitmq.
+        - name: cookie
+          image: {{ .Values.rabbitmq.image }}
+          command: ["sh", "-c", "cp /cookie/ERLANG_COOKIE /var/lib/rabbitmq/.erlang.cookie && chown 999:999 /var/lib/rabbitmq/.erlang.cookie /var/lib/rabbitmq && chmod 400 /var/lib/rabbitmq/.erlang.cookie"]
+          volumeMounts:
+            - { name: dados, mountPath: /var/lib/rabbitmq }
+            - { name: cookie, mountPath: /cookie }
+      containers:
+        - name: rabbitmq
+          image: {{ .Values.rabbitmq.image }}
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - { name: RABBITMQ_USE_LONGNAME, value: "true" }
+            - name: RABBITMQ_NODENAME
+              value: "rabbit@$(POD_NAME).rabbitmq-headless.{{ .Release.Namespace }}.svc.cluster.local"
+            - name: RABBITMQ_DEFAULT_PASS
+              valueFrom: { secretKeyRef: { name: hotel-segredos, key: RABBITMQ_PASSWORD } }
+            # Detecta nó que sumiu em ~10 s (padrão: 60 s).
+            - { name: RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS, value: "-kernel net_ticktime 10" }
+          ports:
+            - { name: amqp, containerPort: 5672 }
+            - { name: management, containerPort: 15672 }
+            - { name: epmd, containerPort: 4369 }
+            - { name: dist, containerPort: 25672 }
+          readinessProbe:
+            tcpSocket: { port: amqp }
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            exec: { command: ["rabbitmq-diagnostics", "-q", "ping"] }
+            initialDelaySeconds: 90
+            periodSeconds: 30
+            timeoutSeconds: 20
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.rabbitmq.resources | nindent 12 }}
+          volumeMounts:
+            - { name: dados, mountPath: /var/lib/rabbitmq }
+            - { name: config, mountPath: /etc/rabbitmq/rabbitmq.conf, subPath: rabbitmq.conf }
+            - { name: config, mountPath: /etc/rabbitmq/enabled_plugins, subPath: enabled_plugins }
+      volumes:
+        - name: config
+          configMap: { name: rabbitmq-config }
+        - name: cookie
+          secret:
+            secretName: hotel-segredos
+            items: [{ key: ERLANG_COOKIE, path: ERLANG_COOKIE }]
+  volumeClaimTemplates:
+    - metadata:
+        name: dados
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: {{ .Values.rabbitmq.storageClass }}
+        resources:
+          requests:
+            storage: {{ .Values.rabbitmq.storage }}

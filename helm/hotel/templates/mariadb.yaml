@@ -1,0 +1,251 @@
+{{- $n := int .Values.replicas -}}
+# ===========================================================================
+# BANCO DE DADOS: MariaDB Galera (3 nós, replicação SÍNCRONA multi-primário)
+#
+# - Toda gravação só é confirmada depois de certificada pelos nós do grupo,
+#   então as 3 réplicas têm os mesmos dados.
+# - Com 1 nó fora, os 2 restantes continuam sendo maioria (quorum 2/3) e
+#   seguem aceitando leituras e gravações.
+# - Quando o nó volta, ele recebe o que perdeu (IST/SST) e entra de novo
+#   no cluster sozinho.
+# ===========================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mariadb-config
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+data:
+  galera.cnf: |
+    [mysqld]
+    bind-address=0.0.0.0
+    skip-name-resolve
+    performance_schema=OFF
+    max_connections=200
+    innodb_buffer_pool_size={{ .Values.mariadb.bufferPool }}
+    # Requisitos do Galera
+    binlog_format=ROW
+    default_storage_engine=InnoDB
+    innodb_autoinc_lock_mode=2
+    wsrep_on=ON
+    wsrep_provider=/usr/lib/galera/libgalera_smm.so
+    wsrep_cluster_name=hotel-galera
+    wsrep_sst_method=mariabackup
+    # pc.recovery: se as 3 máquinas caírem juntas (ex.: falta de luz), o
+    # cluster se remonta sozinho quando elas voltam.
+    wsrep_provider_options="gcache.size=64M;pc.recovery=TRUE"
+
+  # Cria os 3 bancos do sistema (só na 1ª inicialização do cluster).
+  # O usuário da aplicação é criado pelo entrypoint oficial (MARIADB_USER).
+  01-bancos.sql: |
+    CREATE DATABASE IF NOT EXISTS usuarios_db;
+    CREATE DATABASE IF NOT EXISTS quartos_db;
+    CREATE DATABASE IF NOT EXISTS reservas_db;
+    GRANT ALL PRIVILEGES ON usuarios_db.* TO '{{ .Values.mariadb.user }}'@'%';
+    GRANT ALL PRIVILEGES ON quartos_db.*  TO '{{ .Values.mariadb.user }}'@'%';
+    GRANT ALL PRIVILEGES ON reservas_db.* TO '{{ .Values.mariadb.user }}'@'%';
+    FLUSH PRIVILEGES;
+
+  # Decide, a cada início do Pod, se ele ENTRA num cluster que já existe ou
+  # se precisa CRIAR (bootstrap) o cluster.
+  iniciar-galera.sh: |
+    #!/bin/bash
+    set -euo pipefail
+    ORD="${HOSTNAME##*-}"
+    DATADIR=/var/lib/mysql
+    DOMINIO="mariadb-headless.${POD_NAMESPACE}.svc.cluster.local"
+
+    PEERS=(); ENDERECOS=()
+    for i in $(seq 0 $((REPLICAS - 1))); do
+      h="mariadb-${i}.${DOMINIO}"
+      ENDERECOS+=("$h")
+      [ "$i" != "$ORD" ] && PEERS+=("$h")
+    done
+    CLUSTER="gcomm://$(IFS=,; echo "${ENDERECOS[*]}")"
+
+    ARGS=(
+      --wsrep-cluster-address="$CLUSTER"
+      --wsrep-node-address="$POD_IP"
+      --wsrep-node-name="$HOSTNAME"
+      --wsrep-sst-auth="root:${MARIADB_ROOT_PASSWORD}"
+    )
+
+    log() { echo "[galera] $*"; }
+
+    # Algum outro nó já está no ar (porta de replicação 4567 aberta)?
+    peer_no_ar() {
+      for p in "${PEERS[@]}"; do
+        if timeout 2 bash -c "</dev/tcp/$p/4567" 2>/dev/null; then echo "$p"; return 0; fi
+      done
+      return 1
+    }
+
+    entrar() {
+      log "entrando no cluster existente (via $1)"
+      chown -R mysql:mysql "$DATADIR"
+      exec mariadbd --user=mysql "${ARGS[@]}"
+    }
+
+    if p="$(peer_no_ar)"; then entrar "$p"; fi
+
+    # Ninguém no ar.
+    if [ ! -d "$DATADIR/mysql" ]; then
+      # Volume vazio: o Pod 0 cria o cluster do zero; os outros esperam por ele.
+      if [ "$ORD" = "0" ]; then
+        log "volume vazio e nenhum nó no ar: criando o cluster (bootstrap)"
+        exec docker-entrypoint.sh mariadbd "${ARGS[@]}" --wsrep-new-cluster
+      fi
+      log "volume vazio: aguardando o mariadb-0 criar o cluster"
+      until p="$(peer_no_ar)"; do sleep 5; done
+      entrar "$p"
+    fi
+
+    if [ -f "$DATADIR/gvwstate.dat" ]; then
+      # Parada brusca de todos os nós: pc.recovery remonta o cluster quando
+      # os nós do último grupo se reencontram.
+      log "estado de grupo salvo encontrado: subindo com pc.recovery"
+      chown -R mysql:mysql "$DATADIR"
+      exec mariadbd --user=mysql "${ARGS[@]}"
+    fi
+
+    if grep -q '^safe_to_bootstrap: 1' "$DATADIR/grastate.dat" 2>/dev/null; then
+      # Este foi o último nó a sair: ele tem os dados mais recentes.
+      log "este nó saiu por último (safe_to_bootstrap=1): recriando o cluster"
+      exec mariadbd --user=mysql "${ARGS[@]}" --wsrep-new-cluster
+    fi
+
+    # Outro nó deve recriar o cluster; espera por ele. Se ninguém aparecer,
+    # o Pod de menor número força o bootstrap (último recurso).
+    LIMITE=$((120 + ORD * 30)); ESPERA=0
+    log "aguardando outro nó recriar o cluster (até ${LIMITE}s)"
+    while [ "$ESPERA" -lt "$LIMITE" ]; do
+      if p="$(peer_no_ar)"; then entrar "$p"; fi
+      sleep 5; ESPERA=$((ESPERA + 5))
+    done
+    log "ninguém apareceu: forçando o bootstrap a partir deste nó"
+    sed -i 's/^safe_to_bootstrap: 0/safe_to_bootstrap: 1/' "$DATADIR/grastate.dat"
+    exec mariadbd --user=mysql "${ARGS[@]}" --wsrep-new-cluster
+
+  # Pronto = nó sincronizado (4) ou doador (2) em um grupo com quorum.
+  pronto.sh: |
+    #!/bin/bash
+    st=$(mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -Nse \
+      "SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS WHERE VARIABLE_NAME IN ('wsrep_cluster_status','wsrep_local_state') ORDER BY VARIABLE_NAME" 2>/dev/null | tr '\n' ' ')
+    case "$st" in
+      "Primary 4 "|"Primary 2 ") exit 0 ;;
+      *) echo "estado: $st"; exit 1 ;;
+    esac
+---
+# Serviço "headless": nome DNS fixo de cada Pod (mariadb-0.mariadb-headless...),
+# usado pelo Galera para os nós se encontrarem.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mariadb-headless
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "hotel.selector" "mariadb" | nindent 4 }}
+  ports:
+    - { name: mysql, port: 3306 }
+    - { name: galera, port: 4567 }
+    - { name: ist, port: 4568 }
+    - { name: sst, port: 4444 }
+---
+# Serviço usado pelos microsserviços. internalTrafficPolicy: Local = cada
+# microsserviço fala com a réplica do banco do MESMO nó. Se o nó cai, cai
+# junto com o que dependia dele, e nenhuma conexão fica presa num nó morto.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mariadb
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+spec:
+  internalTrafficPolicy: Local
+  selector:
+    {{- include "hotel.selector" "mariadb" | nindent 4 }}
+  ports:
+    - { name: mysql, port: 3306 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mariadb
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mariadb
+spec:
+  serviceName: mariadb-headless
+  replicas: {{ $n }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "hotel.selector" "mariadb" | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "hotel.selector" "mariadb" | nindent 8 }}
+      annotations:
+        checksum/config: {{ .Values.mariadb | toJson | sha256sum | trunc 16 }}
+    spec:
+      {{- include "hotel.umPorNo" "mariadb" | nindent 6 }}
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: mariadb
+          image: {{ .Values.mariadb.image }}
+          command: ["bash", "/scripts/iniciar-galera.sh"]
+          env:
+            - { name: REPLICAS, value: {{ $n | quote }} }
+            - name: POD_IP
+              valueFrom: { fieldRef: { fieldPath: status.podIP } }
+            - name: POD_NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - name: MARIADB_ROOT_PASSWORD
+              valueFrom: { secretKeyRef: { name: hotel-segredos, key: MARIADB_ROOT_PASSWORD } }
+            - { name: MARIADB_USER, value: {{ .Values.mariadb.user | quote }} }
+            - name: MARIADB_PASSWORD
+              valueFrom: { secretKeyRef: { name: hotel-segredos, key: MARIADB_PASSWORD } }
+          ports:
+            - { name: mysql, containerPort: 3306 }
+            - { name: galera, containerPort: 4567 }
+            - { name: ist, containerPort: 4568 }
+            - { name: sst, containerPort: 4444 }
+          startupProbe:
+            exec: { command: ["bash", "/scripts/pronto.sh"] }
+            periodSeconds: 10
+            timeoutSeconds: 8
+            failureThreshold: 90
+          readinessProbe:
+            exec: { command: ["bash", "/scripts/pronto.sh"] }
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 2
+          livenessProbe:
+            exec: { command: ["mariadb-admin", "ping"] }
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.mariadb.resources | nindent 12 }}
+          volumeMounts:
+            - { name: dados, mountPath: /var/lib/mysql }
+            - { name: config, mountPath: /etc/mysql/conf.d/galera.cnf, subPath: galera.cnf }
+            - { name: config, mountPath: /docker-entrypoint-initdb.d/01-bancos.sql, subPath: 01-bancos.sql }
+            - { name: config, mountPath: /scripts/iniciar-galera.sh, subPath: iniciar-galera.sh }
+            - { name: config, mountPath: /scripts/pronto.sh, subPath: pronto.sh }
+      volumes:
+        - name: config
+          configMap: { name: mariadb-config }
+  volumeClaimTemplates:
+    - metadata:
+        name: dados
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: {{ .Values.mariadb.storageClass }}
+        resources:
+          requests:
+            storage: {{ .Values.mariadb.storage }}

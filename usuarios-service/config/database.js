@@ -9,6 +9,10 @@ const sequelize = new Sequelize(
     host: process.env.DB_HOST,
     port: process.env.DB_PORT || 3306,
     dialect: 'mysql',
+    logging: false,
+    // Falha rápido em vez de pendurar a requisição se o banco sumir (queda de nó).
+    dialectOptions: { connectTimeout: 5000 },
+    pool: { max: 10, min: 0, acquire: 10000, idle: 10000, evict: 5000 },
   }
 );
 
