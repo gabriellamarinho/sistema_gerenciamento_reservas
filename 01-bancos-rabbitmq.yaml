@@ -40,164 +40,190 @@ spec:
       port: 15672
       targetPort: 15672
 ---
-# ==================== QUARTOS DB ====================
+# =====================================================================
+# BANCO DE DADOS REPLICADO — MariaDB Galera Cluster (3 nós)
+# =====================================================================
 apiVersion: v1
-kind: PersistentVolumeClaim
+kind: ConfigMap
 metadata:
-  name: quartos-db-pvc
-spec:
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 1Gi
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: quartos-db
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: quartos-db
-  template:
-    metadata:
-      labels:
-        app: quartos-db
-    spec:
-      containers:
-        - name: mysql
-          image: mysql:8
-          ports:
-            - containerPort: 3306
-          env:
-            - name: MYSQL_ROOT_PASSWORD
-              value: "example"
-            - name: MYSQL_DATABASE
-              value: "quartos_db"
-          volumeMounts:
-            - name: data
-              mountPath: /var/lib/mysql
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: quartos-db-pvc
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: quartos-db
-spec:
-  selector:
-    app: quartos-db
-  ports:
-    - port: 3306
-      targetPort: 3306
----
-# ==================== RESERVAS DB ====================
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: reservas-db-pvc
-spec:
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 1Gi
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: reservas-db
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: reservas-db
-  template:
-    metadata:
-      labels:
-        app: reservas-db
-    spec:
-      containers:
-        - name: mysql
-          image: mysql:8
-          ports:
-            - containerPort: 3306
-          env:
-            - name: MYSQL_ROOT_PASSWORD
-              value: "example"
-            - name: MYSQL_DATABASE
-              value: "reservas_db"
-          volumeMounts:
-            - name: data
-              mountPath: /var/lib/mysql
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: reservas-db-pvc
+  name: mariadb-galera
+data:
+  # Configuração do Galera (lida pelo MariaDB em /etc/mysql/conf.d/)
+  galera.cnf: |
+    [mysqld]
+    binlog_format=ROW
+    default_storage_engine=InnoDB
+    innodb_autoinc_lock_mode=2
+    wsrep_on=ON
+    wsrep_provider=/usr/lib/libgalera_smm.so
+    wsrep_cluster_name=reservas-galera
+    wsrep_sst_method=mariabackup
+
+  # 3 microsserviços
+  init.sql: |
+    # ==================== QUARTOS DB ====================
+    CREATE DATABASE IF NOT EXISTS quartos_db;
+    # ==================== RESERVAS DB ====================
+    CREATE DATABASE IF NOT EXISTS reservas_db;
+    # ==================== USUARIOS DB ====================
+    CREATE DATABASE IF NOT EXISTS usuarios_db;
+
+  start.sh: |
+    #!/bin/bash
+    set -u
+
+    ORDINAL="${HOSTNAME##*-}"            # mariadb-2 -> 2
+    NOS="mariadb-0.mariadb-headless,mariadb-1.mariadb-headless,mariadb-2.mariadb-headless"
+    GRASTATE=/var/lib/mysql/grastate.dat
+
+    no_online() {
+      for i in 0 1 2; do
+        [ "$i" = "$ORDINAL" ] && continue
+        if timeout 2 bash -c "echo > /dev/tcp/mariadb-$i.mariadb-headless/4567" 2>/dev/null; then
+          echo "mariadb-$i"
+          return 0
+        fi
+      done
+      return 1
+    }
+
+    BOOTSTRAP=0
+    while true; do
+      if PEER=$(no_online); then
+        echo "[galera] $PEER esta no ar -> entrando no cluster existente"
+        break
+      fi
+      if [ ! -f "$GRASTATE" ] && [ "$ORDINAL" = "0" ]; then
+        echo "[galera] primeira inicializacao e nenhum no no ar -> mariadb-0 cria o cluster"
+        BOOTSTRAP=1
+        break
+      fi
+      if [ -f "$GRASTATE" ] && grep -q '^safe_to_bootstrap: 1' "$GRASTATE"; then
+        echo "[galera] fui o ultimo no a desligar (safe_to_bootstrap: 1) -> recriando o cluster"
+        BOOTSTRAP=1
+        break
+      fi
+      echo "[galera] nenhum no no ar, aguardando 5s... (se ficar preso, veja docs/banco-replicado.md)"
+      sleep 5
+    done
+
+    ARGS=(
+      --wsrep_cluster_address="gcomm://$NOS"
+      --wsrep_node_address="$POD_IP"
+      --wsrep_node_name="$HOSTNAME"
+      --wsrep_sst_auth="root:$MARIADB_ROOT_PASSWORD"
+    )
+    if [ "$BOOTSTRAP" = 1 ]; then
+      ARGS+=(--wsrep-new-cluster)
+    fi
+
+    exec docker-entrypoint.sh mariadbd "${ARGS[@]}"
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: reservas-db
+  name: mariadb-headless
 spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
   selector:
-    app: reservas-db
+    app: mariadb
   ports:
-    - port: 3306
-      targetPort: 3306
----
-# ==================== USUARIOS DB ====================
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: usuarios-db-pvc
-spec:
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 1Gi
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: usuarios-db
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: usuarios-db
-  template:
-    metadata:
-      labels:
-        app: usuarios-db
-    spec:
-      containers:
-        - name: mysql
-          image: mysql:8
-          ports:
-            - containerPort: 3306
-          env:
-            - name: MYSQL_ROOT_PASSWORD
-              value: "example"
-            - name: MYSQL_DATABASE
-              value: "usuarios_db"
-          volumeMounts:
-            - name: data
-              mountPath: /var/lib/mysql
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: usuarios-db-pvc
+    - name: mysql
+      port: 3306
+    - name: galera
+      port: 4567
+    - name: ist
+      port: 4568
+    - name: sst
+      port: 4444
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: usuarios-db
+  name: mariadb
 spec:
   selector:
-    app: usuarios-db
+    app: mariadb
   ports:
-    - port: 3306
+    - name: mysql
+      port: 3306
       targetPort: 3306
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mariadb
+spec:
+  serviceName: mariadb-headless
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: mariadb
+  template:
+    metadata:
+      labels:
+        app: mariadb
+    spec:
+      terminationGracePeriodSeconds: 60
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: mariadb
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: mariadb
+          image: mariadb:11.4
+          command: ["/bin/bash", "/scripts/start.sh"]
+          ports:
+            - containerPort: 3306
+              name: mysql
+            - containerPort: 4567
+              name: galera
+            - containerPort: 4568
+              name: ist
+            - containerPort: 4444
+              name: sst
+          env:
+            - name: MARIADB_ROOT_PASSWORD
+              value: "example"
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          readinessProbe:
+            exec:
+              command:
+                - bash
+                - -c
+                - mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -N -e "SHOW STATUS LIKE 'wsrep_ready'" | grep -q ON
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+            - name: config
+              mountPath: /etc/mysql/conf.d/galera.cnf
+              subPath: galera.cnf
+            - name: config
+              mountPath: /docker-entrypoint-initdb.d/init.sql
+              subPath: init.sql
+            - name: config
+              mountPath: /scripts/start.sh
+              subPath: start.sh
+      volumes:
+        - name: config
+          configMap:
+            name: mariadb-galera
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi
