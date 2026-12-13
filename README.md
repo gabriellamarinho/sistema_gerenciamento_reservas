@@ -76,6 +76,10 @@ docker compose up --build
 - API via balanceador (testes/Postman): http://localhost:8000/usuarios-service/login (também `/quartos-service/`, `/reservas-service/`)
 - Acesso inicial: `admin@admin.com` / `admin123` (troque a senha após o primeiro acesso)
 
+### Kubernetes (k3s, 3 nós, alta disponibilidade)
+
+Veja **[README-k8s.md](README-k8s.md)**: cluster k3s com 3 servers, vIP com kube-vip, chart Helm em `helm/hotel` e roteiro do teste de falha.
+
 ### Desenvolvimento do front (sem Docker para o front)
 
 Com o `docker compose` rodando, em `front-service/`:

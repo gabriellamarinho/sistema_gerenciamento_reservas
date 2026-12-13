@@ -1,0 +1,15 @@
+{{- /* No máximo 1 réplica de cada componente fora do ar por vez em manutenções (drain). */ -}}
+{{- range $c := list "front-service" "load-balancer" "usuarios-service" "quartos-service" "reservas-service" "mariadb" "rabbitmq" }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $c }}
+  labels:
+    {{- include "hotel.labels" $ | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "hotel.selector" $c | nindent 6 }}
+{{- end }}

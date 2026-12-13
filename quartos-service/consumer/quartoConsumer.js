@@ -3,45 +3,59 @@ const Quarto = require('../models/quartoModel');
 
 const RABBITMQ_URL = process.env.RABBITMQ_URL || 'amqp://rabbitmq';
 const QUEUE_NAME = 'atualizar_status_quarto';
+// "quorum" no Kubernetes (fila replicada nos 3 nós); "classic" no docker-compose.
+const QUEUE_TYPE = process.env.RABBITMQ_QUEUE_TYPE || 'classic';
 const RETRY_DELAY_MS = 5000;
 
+function opcoesFila() {
+    return QUEUE_TYPE === 'classic'
+        ? { durable: true }
+        : { durable: true, arguments: { 'x-queue-type': QUEUE_TYPE } };
+}
+
+const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Conecta, consome e, se a conexão cair (ex.: o nó do RabbitMQ saiu do ar),
+// volta a tentar até conseguir de novo.
 async function consumirEventos() {
     while (true) {
         try {
-            const connection = await amqp.connect(RABBITMQ_URL);
+            const connection = await amqp.connect(RABBITMQ_URL, { heartbeat: 10 });
+            const fechada = new Promise((resolve) => connection.on('close', resolve));
+            connection.on('error', (err) => console.error('❌ Erro na conexão com o RabbitMQ:', err.message));
+
             const channel = await connection.createChannel();
-            await channel.assertQueue(QUEUE_NAME);
+            channel.on('error', (err) => console.error('❌ Erro no canal do RabbitMQ:', err.message));
+            await channel.assertQueue(QUEUE_NAME, opcoesFila());
+            await channel.prefetch(10);
 
-            console.log('Conectado ao RabbitMQ e aguardando mensagens...');
+            console.log(`Conectado ao RabbitMQ e aguardando mensagens (${QUEUE_TYPE})...`);
 
-            channel.consume(QUEUE_NAME, async (msg) => {
-                if (msg !== null) {
-                    const dados = JSON.parse(msg.content.toString());
-                    const { numero_quarto, disponivel } = dados;
-
-                    try {
-                        const quarto = await Quarto.findByPk(numero_quarto);
-                        if (quarto) {
-                            quarto.disponivel = disponivel;
-                            await quarto.save();
-                            console.log(`✅ Quarto ${numero_quarto} atualizado para disponível: ${disponivel}`);
-                        } else {
-                            console.warn(`⚠️ Quarto ${numero_quarto} não encontrado`);
-                        }
-                    } catch (err) {
-                        console.error('❌ Erro ao atualizar quarto:', err);
+            await channel.consume(QUEUE_NAME, async (msg) => {
+                if (msg === null) return;
+                try {
+                    const { numero_quarto, disponivel } = JSON.parse(msg.content.toString());
+                    const quarto = await Quarto.findByPk(numero_quarto);
+                    if (quarto) {
+                        quarto.disponivel = disponivel;
+                        await quarto.save();
+                        console.log(`✅ Quarto ${numero_quarto} atualizado para disponível: ${disponivel}`);
+                    } else {
+                        console.warn(`⚠️ Quarto ${numero_quarto} não encontrado`);
                     }
-
-                    channel.ack(msg);
+                } catch (err) {
+                    console.error('❌ Erro ao atualizar quarto:', err.message);
                 }
+                try { channel.ack(msg); } catch { /* canal já fechado: a mensagem volta para a fila */ }
             });
 
-            break; // Conexão bem-sucedida, sai do loop
+            await fechada;
+            console.warn('⚠️ Conexão com o RabbitMQ encerrada, reconectando...');
         } catch (error) {
             console.error(`❌ Falha ao conectar no RabbitMQ: ${error.message}`);
-            console.log(`🔁 Retentando em ${RETRY_DELAY_MS / 1000} segundos...`);
-            await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS));
         }
+        console.log(`🔁 Retentando em ${RETRY_DELAY_MS / 1000} segundos...`);
+        await esperar(RETRY_DELAY_MS);
     }
 }
 

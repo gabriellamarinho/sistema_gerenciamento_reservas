@@ -1,0 +1,84 @@
+{{- /*
+BACKEND: usuarios-service, quartos-service e reservas-service (Node.js).
+Cada um: Deployment com 3 réplicas (1 por nó) + Service com
+internalTrafficPolicy: Local (o balanceador de cada nó fala com a réplica
+do próprio nó).
+*/ -}}
+{{- range $nome, $cfg := omit .Values.microsservicos "resources" }}
+{{- $svc := printf "%s-service" $nome }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svc }}
+  labels:
+    {{- include "hotel.labels" $ | nindent 4 }}
+spec:
+  internalTrafficPolicy: Local
+  selector:
+    {{- include "hotel.selector" $svc | nindent 4 }}
+  ports:
+    - { name: http, port: 3000, targetPort: 3000 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $svc }}
+  labels:
+    {{- include "hotel.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $svc }}
+spec:
+  replicas: {{ $.Values.replicas }}
+  {{- include "hotel.estrategia" $ | nindent 2 }}
+  selector:
+    matchLabels:
+      {{- include "hotel.selector" $svc | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "hotel.selector" $svc | nindent 8 }}
+    spec:
+      {{- include "hotel.umPorNo" $svc | nindent 6 }}
+      containers:
+        - name: {{ $svc }}
+          image: {{ include "hotel.imagem" (dict "root" $ "nome" $svc) }}
+          imagePullPolicy: {{ $.Values.imagens.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 3000 }
+          env:
+            - { name: DB_HOST, value: mariadb }
+            - { name: DB_PORT, value: "3306" }
+            - { name: DB_NAME, value: {{ $cfg.banco | quote }} }
+            - { name: DB_USER, value: {{ $.Values.mariadb.user | quote }} }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: hotel-segredos, key: MARIADB_PASSWORD } }
+            - name: JWTSECRET
+              valueFrom: { secretKeyRef: { name: hotel-segredos, key: JWTSECRET } }
+            {{- if ne $nome "usuarios" }}
+            - name: RABBITMQ_URL
+              valueFrom: { secretKeyRef: { name: hotel-segredos, key: RABBITMQ_URL } }
+            - { name: RABBITMQ_QUEUE_TYPE, value: quorum }
+            {{- end }}
+            {{- if eq $nome "reservas" }}
+            # Chamadas entre serviços passam pelo balanceador do próprio nó.
+            - { name: USUARIOS_SERVICE_URL, value: "http://load-balancer/usuarios-service" }
+            - { name: QUARTOS_SERVICE_URL, value: "http://load-balancer/quartos-service" }
+            - { name: PAYMENT_PROVIDER, value: simulated }
+            {{- end }}
+          # O serviço só abre a porta depois de conectar no banco: até 10 min
+          # de tolerância na subida (ex.: banco ainda formando o cluster).
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 15
+            failureThreshold: 4
+          resources:
+            {{- toYaml $.Values.microsservicos.resources | nindent 12 }}
+{{- end }}

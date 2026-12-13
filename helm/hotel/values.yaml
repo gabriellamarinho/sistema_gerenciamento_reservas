@@ -1,0 +1,70 @@
+# ---------------------------------------------------------------------------
+# Valores do chart "hotel". Ajuste principalmente:
+#   - vip.address        endereço único de acesso ao sistema
+#   - imagens.*          onde estão as imagens
+#   - segredos.*         senhas (troque antes de usar fora do laboratório)
+# ---------------------------------------------------------------------------
+
+# Réplicas de TODOS os componentes. Cada réplica vai para um nó diferente
+# (podAntiAffinity obrigatória), então este número deve ser igual ao de nós.
+replicas: 3
+
+# Endereço virtual (vIP) do sistema, anunciado pelo kube-vip.
+vip:
+  address: 192.168.122.100
+
+imagens:
+  # Prefixo das imagens: <registry>/<nome>:<tag>
+  # Laboratório: imagens importadas direto no containerd de cada nó (localhost/hotel).
+  # Para um registry, ex.: ghcr.io/<usuario>/hotel
+  registry: localhost/hotel
+  tag: "1.0"
+  pullPolicy: IfNotPresent
+
+segredos:
+  jwt: troque-este-segredo-jwt
+  mariadbRootPassword: troque-root
+  mariadbPassword: troque-hotel
+  rabbitmqPassword: troque-rabbit
+  rabbitmqErlangCookie: troque-este-cookie-erlang-0123456789
+
+mariadb:
+  image: docker.io/library/mariadb:11.8
+  storage: 2Gi
+  storageClass: local-path
+  user: hotel
+  bufferPool: 128M
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 512Mi }
+
+rabbitmq:
+  image: docker.io/library/rabbitmq:4.1-management
+  storage: 1Gi
+  storageClass: local-path
+  user: hotel
+  resources:
+    requests: { cpu: 100m, memory: 200Mi }
+    limits: { memory: 450Mi }
+
+# Microsserviços Node.js (todos ouvem na porta 3000)
+microsservicos:
+  usuarios:
+    banco: usuarios_db
+  quartos:
+    banco: quartos_db
+  reservas:
+    banco: reservas_db
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }
+
+loadBalancer:
+  resources:
+    requests: { cpu: 20m, memory: 16Mi }
+    limits: { memory: 64Mi }
+
+front:
+  resources:
+    requests: { cpu: 20m, memory: 16Mi }
+    limits: { memory: 64Mi }

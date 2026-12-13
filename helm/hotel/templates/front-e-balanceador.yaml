@@ -1,0 +1,107 @@
+# ===========================================================================
+# BALANCEADOR (nginx): /usuarios-service/, /quartos-service/, /reservas-service/
+# ===========================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: load-balancer
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+spec:
+  internalTrafficPolicy: Local
+  selector:
+    {{- include "hotel.selector" "load-balancer" | nindent 4 }}
+  ports:
+    - { name: http, port: 80, targetPort: 80 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: load-balancer
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: load-balancer
+spec:
+  replicas: {{ .Values.replicas }}
+  {{- include "hotel.estrategia" . | nindent 2 }}
+  selector:
+    matchLabels:
+      {{- include "hotel.selector" "load-balancer" | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "hotel.selector" "load-balancer" | nindent 8 }}
+    spec:
+      {{- include "hotel.umPorNo" "load-balancer" | nindent 6 }}
+      containers:
+        - name: load-balancer
+          image: {{ include "hotel.imagem" (dict "root" . "nome" "load-balancer") }}
+          imagePullPolicy: {{ .Values.imagens.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 80 }
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.loadBalancer.resources | nindent 12 }}
+---
+# ===========================================================================
+# FRONTEND (Vue + nginx), exposto no vIP do sistema.
+#
+# type: LoadBalancer + kube-vip: o vIP fica num dos nós; se ele cai, outro
+# nó assume o endereço em poucos segundos.
+# externalTrafficPolicy: Local: o nó que tem o vIP atende com o seu próprio
+# front, sem repassar para um nó que pode estar fora do ar.
+# ===========================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: front-service
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+  annotations:
+    kube-vip.io/loadbalancerIPs: {{ .Values.vip.address | quote }}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    {{- include "hotel.selector" "front-service" | nindent 4 }}
+  ports:
+    - { name: http, port: 80, targetPort: 80 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: front-service
+  labels:
+    {{- include "hotel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: front-service
+spec:
+  replicas: {{ .Values.replicas }}
+  {{- include "hotel.estrategia" . | nindent 2 }}
+  selector:
+    matchLabels:
+      {{- include "hotel.selector" "front-service" | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "hotel.selector" "front-service" | nindent 8 }}
+    spec:
+      {{- include "hotel.umPorNo" "front-service" | nindent 6 }}
+      containers:
+        - name: front-service
+          image: {{ include "hotel.imagem" (dict "root" . "nome" "front-service") }}
+          imagePullPolicy: {{ .Values.imagens.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 80 }
+          readinessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.front.resources | nindent 12 }}
