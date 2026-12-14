@@ -7,7 +7,8 @@ que continua no ar quando uma das máquinas cai. Tudo o que é preciso está no 
 |---|---|
 | `k3s/instalar-k3s.sh` | Instala o k3s em modo HA (etcd embutido) em cada máquina |
 | `k3s/kube-vip.yaml` | kube-vip: endereços virtuais (vIP) do control plane e do sistema |
-| `k3s/distribuir-imagens.sh` | Builda as imagens e importa nos 3 nós (sem registry) |
+| `k3s/servir-imagens.sh` | Prepara e serve na rede local os pacotes de imagens (sem internet no dia) |
+| `k3s/distribuir-imagens.sh` | Alternativa: builda as imagens e importa nos 3 nós por SSH |
 | `helm/hotel/` | Chart Helm com o sistema completo |
 
 > Os manifestos antigos `01-…`, `02-…` e `03-….yaml` foram a primeira tentativa (1 réplica de
@@ -111,24 +112,52 @@ os nós, para replicar os dados.
 - Prefira um roteador próprio. O vIP funciona por ARP e alguns Wi-Fi com "isolamento de
   clientes" bloqueiam isso.
 
-### 1. Instalar o k3s (nas 3 máquinas)
-Copie a pasta `k3s/` para as máquinas e gere um token (o mesmo nas 3):
+### 1. Antes (em casa, com internet)
+Na máquina 1, que no nosso caso é o servidor Fedora, monte os pacotes de imagens: as 5 do
+sistema, MariaDB, RabbitMQ, kube-vip e as imagens internas do k3s:
+
+```bash
+./k3s/servir-imagens.sh preparar      # grava em /srv/hotel-airgap
+```
+
+Em **cada máquina**, deixe o binário do k3s instalado sem iniciar:
+
+```bash
+curl -sfL https://get.k3s.io | INSTALL_K3S_SKIP_ENABLE=true INSTALL_K3S_SKIP_START=true \
+  INSTALL_K3S_VERSION=v1.37.3+k3s1 sh -
+```
+
+### 2. Instalar o k3s (na hora, as 3 na mesma rede)
+Na máquina 1, sirva os pacotes de imagens para as outras pela rede local (deixe rodando):
+
+```bash
+sudo ./k3s/servir-imagens.sh servir
+```
+
+Gere um token (o mesmo nas 3):
 
 ```bash
 TOKEN=$(openssl rand -hex 16)
 ```
 
-Na **máquina 1**:
+Na **máquina 1**, que já tem as imagens em `/srv/hotel-airgap`:
 
 ```bash
+sudo mkdir -p /var/lib/rancher/k3s/agent/images && sudo cp /srv/hotel-airgap/* /var/lib/rancher/k3s/agent/images/
 sudo MODO=primeiro TOKEN=$TOKEN VIP_CP=<VIP_CP> IFACE=<iface> ./k3s/instalar-k3s.sh
 ```
 
-Espere o vIP do control plane responder (`ping <VIP_CP>`). Depois, nas **máquinas 2 e 3**:
+Espere o vIP do control plane responder (`ping <VIP_CP>`). Depois, nas **máquinas 2 e 3**
+(cada uma com a **sua** interface: `ip -br a`):
 
 ```bash
-sudo MODO=juntar TOKEN=$TOKEN VIP_CP=<VIP_CP> IFACE=<iface> SERVER=<VIP_CP> ./k3s/instalar-k3s.sh
+sudo MODO=juntar TOKEN=$TOKEN VIP_CP=<VIP_CP> IFACE=<iface> SERVER=<VIP_CP> \
+  IMAGENS_URL=http://<ip-da-maquina-1>:8000 ./k3s/instalar-k3s.sh
 ```
+
+O `IMAGENS_URL` faz o nó baixar as imagens pela rede local, sem depender da internet.
+Cada máquina pode ter um nome de interface diferente (ex.: `wlp1s0` no servidor,
+`enp0s3` nas VMs). O kube-vip detecta a interface de cada nó sozinho.
 
 Coloque o CoreDNS em 3 réplicas (uma vez, em qualquer nó):
 
@@ -143,8 +172,10 @@ Para usar o kubectl de outra máquina, copie `/etc/rancher/k3s/k3s.yaml` e troqu
 kubectl get nodes        # 3 nós Ready, roles control-plane,etcd
 ```
 
-### 2. Imagens
-**Opção A, sem registry** (o que usamos no ensaio): builda e importa nos 3 nós.
+### 3. Imagens (alternativas)
+Com o `IMAGENS_URL` do passo 2, as imagens já estão nos nós. Outras opções:
+
+**Opção A, por SSH:** builda e importa nos 3 nós.
 
 ```bash
 ./k3s/distribuir-imagens.sh usuario@<ip1> usuario@<ip2> usuario@<ip3>
@@ -160,7 +191,7 @@ done
 
 e instale o chart com `--set imagens.registry=ghcr.io/<usuario>/hotel`.
 
-### 3. Instalar o sistema
+### 4. Instalar o sistema
 Crie um arquivo com as senhas (fora do Git) e instale:
 
 ```bash
@@ -188,7 +219,7 @@ kubectl -n hotel get pods -o wide
 
 Acesse `http://<VIP_SISTEMA>/`. Login inicial: `admin@admin.com` / `admin123`.
 
-### 4. Conferências rápidas
+### 5. Conferências rápidas
 
 ```bash
 # Galera: 3 nós, Primary

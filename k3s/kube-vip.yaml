@@ -9,7 +9,7 @@
 # assume em poucos segundos (lease de 5 s).
 #
 # Copiado para /var/lib/rancher/k3s/server/manifests/ pelo k3s/instalar-k3s.sh,
-# com __VIP_CP__ e __IFACE__ substituídos.
+# com __VIP_CP__ substituído.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -86,8 +86,8 @@ spec:
               value: "true"
             - name: port
               value: "6443"
-            - name: vip_interface
-              value: "__IFACE__"
+            # Sem vip_interface: cada nó detecta sozinho a interface da rota
+            # padrão (as máquinas podem ter nomes diferentes, ex. wlp1s0 e enp0s3).
             - name: vip_cidr
               value: "32"
             - name: dns_mode
