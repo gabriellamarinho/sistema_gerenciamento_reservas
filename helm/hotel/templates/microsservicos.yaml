@@ -20,6 +20,20 @@ spec:
   ports:
     - { name: http, port: 3000, targetPort: 3000 }
 ---
+# Service HEADLESS
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svc }}-headless
+  labels:
+    {{- include "hotel.labels" $ | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "hotel.selector" $svc | nindent 4 }}
+  ports:
+    - { name: http, port: 3000, targetPort: 3000 }
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:

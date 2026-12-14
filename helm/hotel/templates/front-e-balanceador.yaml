@@ -31,6 +31,9 @@ spec:
     metadata:
       labels:
         {{- include "hotel.selector" "load-balancer" | nindent 8 }}
+      annotations:
+        # muda o hash quando o balanceador.conf muda -> Pods reiniciam sozinhos
+        checksum/config: {{ include (print $.Template.BasePath "/balanceador-config.yaml") . | sha256sum }}
     spec:
       {{- include "hotel.umPorNo" "load-balancer" | nindent 6 }}
       containers:
@@ -39,6 +42,11 @@ spec:
           imagePullPolicy: {{ .Values.imagens.pullPolicy }}
           ports:
             - { name: http, containerPort: 80 }
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
           readinessProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 5
@@ -47,6 +55,10 @@ spec:
             periodSeconds: 15
           resources:
             {{- toYaml .Values.loadBalancer.resources | nindent 12 }}
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: load-balancer-nginx
 ---
 # ===========================================================================
 # FRONTEND (Vue + nginx), exposto no vIP do sistema.

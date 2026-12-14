@@ -1,5 +1,5 @@
 # Serviço de balanceamento de carga (nginx)
-FROM nginx:alpine
+FROM nginx:1.29-alpine
 
 # Remove a configuração padrão e aplica a do balanceador
 RUN rm -f /etc/nginx/conf.d/default.conf
