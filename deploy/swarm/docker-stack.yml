@@ -2,7 +2,7 @@ version: "3.8"
 
 services:
   front-service:
-    image: hotel/front-service:1.0
+    image: brurdgz/hotel-front-service:1.0
     ports:
       - target: 80
         published: 80
@@ -26,7 +26,7 @@ services:
         delay: 5s
 
   usuarios-service:
-    image: hotel/usuarios-service:1.0
+    image: brurdgz/hotel-usuarios-service:1.0
     secrets:
       - jwt
       - db_password
@@ -55,7 +55,7 @@ services:
         delay: 5s
 
   quartos-service:
-    image: hotel/quartos-service:1.0
+    image: brurdgz/hotel-quartos-service:1.0
     secrets:
       - jwt
       - db_password
@@ -90,7 +90,7 @@ services:
         delay: 5s
 
   reservas-service:
-    image: hotel/reservas-service:1.0
+    image: brurdgz/hotel-reservas-service:1.0
     secrets:
       - jwt
       - db_password
@@ -174,7 +174,7 @@ services:
         delay: 5s
 
   mariadb-1:
-    image: hotel/mariadb-galera:11.8
+    image: brurdgz/hotel-mariadb-galera:11.8
     hostname: mariadb-1
     environment:
       GALERA_NODE_NAME: mariadb-1
@@ -209,7 +209,7 @@ services:
         order: stop-first
 
   mariadb-2:
-    image: hotel/mariadb-galera:11.8
+    image: brurdgz/hotel-mariadb-galera:11.8
     hostname: mariadb-2
     environment:
       GALERA_NODE_NAME: mariadb-2
@@ -244,7 +244,7 @@ services:
         order: stop-first
 
   mariadb-3:
-    image: hotel/mariadb-galera:11.8
+    image: brurdgz/hotel-mariadb-galera:11.8
     hostname: mariadb-3
     environment:
       GALERA_NODE_NAME: mariadb-3

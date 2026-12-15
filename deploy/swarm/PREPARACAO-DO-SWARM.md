@@ -52,42 +52,43 @@ Antes de usar uma VPN para conectar redes distintas, confirmem que ela permite e
 
 ### Preparar imagens
 
-**Rebuildem as imagens** depois de qualquer `git pull`: o código do `quartos-service` e do
-`reservas-service` mudou (reconexão ao RabbitMQ com um nó fora). Na raiz do repositório:
+As imagens do projeto estão **públicas no Docker Hub** (conta `brurdgz`); as outras são
+oficiais. Com internet, cada máquina baixa sozinha no `docker stack deploy`. Para adiantar
+(e não depender da rede do campus), rodem em **cada** máquina antes do dia:
 
 ```bash
-docker build -t hotel/front-service:1.0    front-service
-docker build -t hotel/usuarios-service:1.0 usuarios-service
-docker build -t hotel/quartos-service:1.0  quartos-service
-docker build -t hotel/reservas-service:1.0 reservas-service
-docker build -t hotel/mariadb-galera:11.8  -f deploy/swarm/Dockerfile.mariadb-galera deploy/swarm
+docker pull brurdgz/hotel-front-service:1.0
+docker pull brurdgz/hotel-usuarios-service:1.0
+docker pull brurdgz/hotel-quartos-service:1.0
+docker pull brurdgz/hotel-reservas-service:1.0
+docker pull brurdgz/hotel-mariadb-galera:11.8
 docker pull haproxy:alpine
 docker pull nginx:alpine
 docker pull rabbitmq:3.13-management
 ```
 
-Exportem **todas** as imagens que o stack usa (sem internet no campus, imagem que falta não sobe) e copiem o arquivo para os outros nós:
+**Plano B sem internet:** levem um arquivo com todas as imagens e carreguem com `docker load`:
 
 ```bash
 docker save -o hotel-images.tar \
-  hotel/front-service:1.0 \
-  hotel/usuarios-service:1.0 \
-  hotel/quartos-service:1.0 \
-  hotel/reservas-service:1.0 \
-  hotel/mariadb-galera:11.8 \
-  haproxy:alpine \
-  nginx:alpine \
-  rabbitmq:3.13-management
+  brurdgz/hotel-front-service:1.0 brurdgz/hotel-usuarios-service:1.0 \
+  brurdgz/hotel-quartos-service:1.0 brurdgz/hotel-reservas-service:1.0 \
+  brurdgz/hotel-mariadb-galera:11.8 haproxy:alpine nginx:alpine rabbitmq:3.13-management
+docker load -i hotel-images.tar   # em cada máquina
 ```
 
-Em cada computador, carreguem o arquivo e verifiquem as tags:
+Nesse caso façam o deploy com `--resolve-image never` (não consulta o Docker Hub).
+
+**Mudou o código?** Gerem e publiquem de novo (precisa de `docker login` na conta `brurdgz`),
+na raiz do repositório. Se trocarem a tag (ex.: `1.1`), troquem também no `docker-stack.yml`.
 
 ```bash
-docker load -i hotel-images.tar
-docker image ls
+for s in front-service usuarios-service quartos-service reservas-service; do
+  docker build -t brurdgz/hotel-$s:1.0 $s && docker push brurdgz/hotel-$s:1.0
+done
+docker build -t brurdgz/hotel-mariadb-galera:11.8 -f deploy/swarm/Dockerfile.mariadb-galera deploy/swarm
+docker push brurdgz/hotel-mariadb-galera:11.8
 ```
-
-Todos os nós precisam ter essas imagens locais se forem usar esse método. O deploy do dia deve usar `--resolve-image never` para o manager não tentar consultar um registry para as tags locais. Para uso contínuo ou imagens diferentes por arquitetura, prefiram publicar as imagens em um registry acessível pelos três nós e apontar `docker-stack.yml` para essas referências.
 
 ### Preparar secrets e dados
 
@@ -174,7 +175,7 @@ docker secret create rabbit_password /caminho-protegido/rabbit_password.txt
 Confirmem que as imagens locais foram carregadas em todos os nós e façam o deploy:
 
 ```bash
-docker stack deploy --resolve-image never -c docker-stack.yml hotel
+docker stack deploy -c docker-stack.yml hotel
 ```
 
 O serviço interno `data-router` tem três réplicas e encaminha conexões SQL aos nós Galera e AMQP aos nós RabbitMQ que respondem às verificações TCP. Os microsserviços usam esse endpoint comum. As filas novas de atualização de quartos usam o nome `atualizar_status_quarto_quorum` e tipo quorum; a fila antiga classic fica preservada durante a troca.
