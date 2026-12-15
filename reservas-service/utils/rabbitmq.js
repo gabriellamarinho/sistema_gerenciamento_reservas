@@ -1,11 +1,22 @@
 const amqp = require('amqplib');
+const fs = require('fs');
 
-const RABBITMQ_URL = process.env.RABBITMQ_URL || 'amqp://rabbitmq'; // rabbitmq = nome do serviço no docker-compose
-const QUEUE_NAME = 'atualizar_status_quarto';
-// "quorum" no Kubernetes: a fila é replicada entre os 3 nós do RabbitMQ e
+const rabbitPassword = process.env.RABBITMQ_PASSWORD_FILE
+    ? fs.readFileSync(process.env.RABBITMQ_PASSWORD_FILE, 'utf8').trim()
+    : process.env.RABBITMQ_PASSWORD;
+const RABBITMQ_URL = process.env.RABBITMQ_URL || (
+    rabbitPassword
+        ? `amqp://${encodeURIComponent(process.env.RABBITMQ_USER || 'admin')}:${encodeURIComponent(rabbitPassword)}@${process.env.RABBIT_HOST || 'rabbit-1'}:5672`
+        : `amqp://${process.env.RABBIT_HOST || 'rabbit-1'}:5672`
+);
+const QUEUE_NAME = 'atualizar_status_quarto_quorum';
+// "quorum" no Swarm: a fila é replicada entre os 3 nós do RabbitMQ e
 // sobrevive à queda de um deles. "classic" (padrão) no docker-compose.
 const QUEUE_TYPE = process.env.RABBITMQ_QUEUE_TYPE || 'classic';
 const RETRY_DELAY_MS = 5000;
+const EXPECTED_RABBIT_NODES = Number(
+    process.env.RABBITMQ_EXPECTED_NODES || (QUEUE_TYPE === 'quorum' ? 3 : 1)
+);
 
 let channel = null;
 let conectando = null;
@@ -14,6 +25,33 @@ function opcoesFila() {
     return QUEUE_TYPE === 'classic'
         ? { durable: true }
         : { durable: true, arguments: { 'x-queue-type': QUEUE_TYPE } };
+}
+
+const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function aguardarClusterRabbitMQ() {
+    const amqpUrl = new URL(RABBITMQ_URL);
+    const auth = Buffer.from(
+        `${decodeURIComponent(amqpUrl.username)}:${decodeURIComponent(amqpUrl.password)}`
+    ).toString('base64');
+    const managementUrl = new URL(`http://${amqpUrl.hostname}:15672/api/nodes`);
+
+    while (true) {
+        try {
+            const response = await fetch(managementUrl, {
+                headers: { Authorization: `Basic ${auth}` },
+                signal: AbortSignal.timeout(3000),
+            });
+            if (response.ok) {
+                const nodes = await response.json();
+                const running = nodes.filter((node) => node.running).length;
+                if (running >= EXPECTED_RABBIT_NODES) return;
+            }
+        } catch (error) {
+            console.warn(`[RabbitMQ] Aguardando cluster (${error.message})`);
+        }
+        await esperar(RETRY_DELAY_MS);
+    }
 }
 
 function agendarReconexao() {
@@ -29,6 +67,7 @@ async function connectRabbitMQ() {
 
     conectando = (async () => {
         try {
+            await aguardarClusterRabbitMQ();
             const connection = await amqp.connect(RABBITMQ_URL, { heartbeat: 10 });
             connection.on('error', (err) => console.error('[RabbitMQ] Erro na conexão:', err.message));
             connection.on('close', () => {
@@ -36,7 +75,7 @@ async function connectRabbitMQ() {
                 agendarReconexao();
             });
 
-            const ch = await connection.createChannel();
+            const ch = await connection.createConfirmChannel();
             ch.on('error', (err) => console.error('[RabbitMQ] Erro no canal:', err.message));
             await ch.assertQueue(QUEUE_NAME, opcoesFila());
 
@@ -62,7 +101,14 @@ async function enviarEventoAtualizacaoQuarto(numero_quarto, disponivel) {
     try {
         const ch = channel || await connectRabbitMQ();
         if (!ch) throw new Error('sem conexão com o RabbitMQ');
-        ch.sendToQueue(QUEUE_NAME, Buffer.from(JSON.stringify(evento)), { persistent: true });
+        await new Promise((resolve, reject) => {
+            ch.sendToQueue(
+                QUEUE_NAME,
+                Buffer.from(JSON.stringify(evento)),
+                { persistent: true },
+                (err) => err ? reject(err) : resolve()
+            );
+        });
     } catch (error) {
         console.error('[RabbitMQ] Não foi possível publicar o evento', evento, '-', error.message);
     }

@@ -1,0 +1,199 @@
+version: "3.8"
+
+services:
+  front-service:
+    image: 127.0.0.1:5000/hotel/front-service:1.0
+    ports:
+      - "8080:80"
+    networks: [hotel-net]
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 5s, max_attempts: 3 }
+
+  usuarios-service:
+    image: 127.0.0.1:5000/hotel/usuarios-service:1.0
+    command: ["sleep", "infinity"]
+    secrets: [jwt, db_password]
+    networks: [hotel-net]
+    environment:
+      DB_HOST: mariadb-1,mariadb-2,mariadb-3
+      DB_PORT: "3306"
+      RABBIT_HOST: rabbit-1,rabbit-2,rabbit-3
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 5s, max_attempts: 3 }
+
+  quartos-service:
+    image: 127.0.0.1:5000/hotel/quartos-service:1.0
+    command: ["sleep", "infinity"]
+    secrets: [jwt, db_password]
+    networks: [hotel-net]
+    environment:
+      DB_HOST: mariadb-1,mariadb-2,mariadb-3
+      DB_PORT: "3306"
+      RABBIT_HOST: rabbit-1,rabbit-2,rabbit-3
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 5s, max_attempts: 3 }
+
+  reservas-service:
+    image: 127.0.0.1:5000/hotel/reservas-service:1.0
+    command: ["sleep", "infinity"]
+    secrets: [jwt, db_password]
+    networks: [hotel-net]
+    environment:
+      DB_HOST: mariadb-1,mariadb-2,mariadb-3
+      DB_PORT: "3306"
+      RABBIT_HOST: rabbit-1,rabbit-2,rabbit-3
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 5s, max_attempts: 3 }
+
+  load-balancer:
+    image: 127.0.0.1:5000/hotel/load-balancer:1.0
+    command: ["sleep", "infinity"]
+    networks: [hotel-net]
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 5s, max_attempts: 3 }
+
+  # ---------- Galera ----------
+  mariadb-1:
+    image: 127.0.0.1:5000/hotel/mariadb-galera:11.8
+    hostname: mariadb-1
+    environment:
+      GALERA_NODE_NAME: mariadb-1
+      GALERA_CLUSTER_ADDRESS: gcomm://mariadb-1,mariadb-2,mariadb-3
+      GALERA_BOOTSTRAP: "true"
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    configs:
+      - { source: galera_script, target: /scripts/iniciar-galera.sh, mode: 0755 }
+    volumes: [mariadb1:/var/lib/mysql]
+    networks: [hotel-net]
+    command: ["/scripts/iniciar-galera.sh"]
+    deploy:
+      replicas: 1
+      endpoint_mode: dnsrr
+      restart_policy: { condition: on-failure, delay: 15s, max_attempts: 5 }
+
+  mariadb-2:
+    image: 127.0.0.1:5000/hotel/mariadb-galera:11.8
+    hostname: mariadb-2
+    environment:
+      GALERA_NODE_NAME: mariadb-2
+      GALERA_CLUSTER_ADDRESS: gcomm://mariadb-1,mariadb-2,mariadb-3
+      GALERA_BOOTSTRAP: "false"
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    configs:
+      - { source: galera_script, target: /scripts/iniciar-galera.sh, mode: 0755 }
+    volumes: [mariadb2:/var/lib/mysql]
+    networks: [hotel-net]
+    command: ["/scripts/iniciar-galera.sh"]
+    deploy:
+      replicas: 1
+      endpoint_mode: dnsrr
+      restart_policy: { condition: on-failure, delay: 15s, max_attempts: 5 }
+
+  mariadb-3:
+    image: 127.0.0.1:5000/hotel/mariadb-galera:11.8
+    hostname: mariadb-3
+    environment:
+      GALERA_NODE_NAME: mariadb-3
+      GALERA_CLUSTER_ADDRESS: gcomm://mariadb-1,mariadb-2,mariadb-3
+      GALERA_BOOTSTRAP: "false"
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    configs:
+      - { source: galera_script, target: /scripts/iniciar-galera.sh, mode: 0755 }
+    volumes: [mariadb3:/var/lib/mysql]
+    networks: [hotel-net]
+    command: ["/scripts/iniciar-galera.sh"]
+    deploy:
+      replicas: 1
+      endpoint_mode: dnsrr
+      restart_policy: { condition: on-failure, delay: 15s, max_attempts: 5 }
+
+  # ---------- RabbitMQ ----------
+  rabbit-1:
+    image: rabbitmq:3.13-management
+    hostname: rabbit-1
+    environment:
+      RABBITMQ_NODENAME: rabbit@rabbit-1
+      RABBITMQ_ROLE: master
+      RABBITMQ_MASTER_HOST: rabbit-1
+      RABBITMQ_ERLANG_COOKIE: "cookie-troque-em-producao"
+      RABBITMQ_DEFAULT_USER: admin
+    secrets: [rabbit_password]
+    configs:
+      - { source: rabbit_script, target: /scripts/iniciar-rabbit.sh, mode: 0755 }
+    volumes: [rabbit1:/var/lib/rabbitmq]
+    networks: [hotel-net]
+    command: ["/scripts/iniciar-rabbit.sh"]
+    deploy:
+      replicas: 1
+      endpoint_mode: dnsrr
+      restart_policy: { condition: on-failure, delay: 15s, max_attempts: 5 }
+
+  rabbit-2:
+    image: rabbitmq:3.13-management
+    hostname: rabbit-2
+    environment:
+      RABBITMQ_NODENAME: rabbit@rabbit-2
+      RABBITMQ_ROLE: join
+      RABBITMQ_MASTER_HOST: rabbit-1
+      RABBITMQ_ERLANG_COOKIE: "cookie-troque-em-producao"
+      RABBITMQ_DEFAULT_USER: admin
+    secrets: [rabbit_password]
+    configs:
+      - { source: rabbit_script, target: /scripts/iniciar-rabbit.sh, mode: 0755 }
+    volumes: [rabbit2:/var/lib/rabbitmq]
+    networks: [hotel-net]
+    command: ["/scripts/iniciar-rabbit.sh"]
+    deploy:
+      replicas: 1
+      endpoint_mode: dnsrr
+      restart_policy: { condition: on-failure, delay: 15s, max_attempts: 5 }
+
+  rabbit-3:
+    image: rabbitmq:3.13-management
+    hostname: rabbit-3
+    environment:
+      RABBITMQ_NODENAME: rabbit@rabbit-3
+      RABBITMQ_ROLE: join
+      RABBITMQ_MASTER_HOST: rabbit-1
+      RABBITMQ_ERLANG_COOKIE: "cookie-troque-em-producao"
+      RABBITMQ_DEFAULT_USER: admin
+    secrets: [rabbit_password]
+    configs:
+      - { source: rabbit_script, target: /scripts/iniciar-rabbit.sh, mode: 0755 }
+    volumes: [rabbit3:/var/lib/rabbitmq]
+    networks: [hotel-net]
+    command: ["/scripts/iniciar-rabbit.sh"]
+    deploy:
+      replicas: 1
+      endpoint_mode: dnsrr
+      restart_policy: { condition: on-failure, delay: 15s, max_attempts: 5 }
+
+secrets:
+  jwt: { external: true }
+  db_password: { external: true }
+  rabbit_password: { external: true }
+
+configs:
+  galera_script: { file: ./scripts/iniciar-galera.sh }
+  rabbit_script: { file: ./scripts/iniciar-rabbit.sh }
+
+volumes:
+  mariadb1:
+  mariadb2:
+  mariadb3:
+  rabbit1:
+  rabbit2:
+  rabbit3:
+
+networks:
+  hotel-net:
+    driver: overlay
+    attachable: true

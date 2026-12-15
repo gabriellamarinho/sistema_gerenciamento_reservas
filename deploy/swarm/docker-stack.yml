@@ -1,0 +1,393 @@
+version: "3.8"
+
+services:
+  front-service:
+    image: hotel/front-service:1.0
+    ports:
+      - target: 80
+        published: 80
+        mode: ingress
+    networks:
+      - hotel-net
+    deploy:
+      replicas: 3
+      placement:
+        preferences:
+          - spread: node.labels.swarm-node
+      update_config:
+        parallelism: 1
+        order: stop-first
+        delay: 10s
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+
+  usuarios-service:
+    image: hotel/usuarios-service:1.0
+    secrets:
+      - jwt
+      - db_password
+    networks:
+      - hotel-net
+    environment:
+      DB_HOST: data-router
+      DB_PORT: "3306"
+      DB_USER: root
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      DB_NAME: usuarios_db
+      JWTSECRET_FILE: /run/secrets/jwt
+    deploy:
+      replicas: 3
+      placement:
+        preferences:
+          - spread: node.labels.swarm-node
+      update_config:
+        parallelism: 1
+        order: stop-first
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+
+  quartos-service:
+    image: hotel/quartos-service:1.0
+    secrets:
+      - jwt
+      - db_password
+      - rabbit_password
+    networks:
+      - hotel-net
+    environment:
+      DB_HOST: data-router
+      DB_PORT: "3306"
+      DB_USER: root
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      DB_NAME: quartos_db
+      JWTSECRET_FILE: /run/secrets/jwt
+      RABBIT_HOST: data-router
+      RABBITMQ_USER: admin
+      RABBITMQ_PASSWORD_FILE: /run/secrets/rabbit_password
+      RABBITMQ_QUEUE_TYPE: quorum
+      RABBITMQ_EXPECTED_NODES: "3"
+    deploy:
+      replicas: 3
+      placement:
+        preferences:
+          - spread: node.labels.swarm-node
+      update_config:
+        parallelism: 1
+        order: stop-first
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+
+  reservas-service:
+    image: hotel/reservas-service:1.0
+    secrets:
+      - jwt
+      - db_password
+      - rabbit_password
+    networks:
+      - hotel-net
+    environment:
+      DB_HOST: data-router
+      DB_PORT: "3306"
+      DB_USER: root
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      DB_NAME: reservas_db
+      JWTSECRET_FILE: /run/secrets/jwt
+      RABBIT_HOST: data-router
+      RABBITMQ_USER: admin
+      RABBITMQ_PASSWORD_FILE: /run/secrets/rabbit_password
+      RABBITMQ_QUEUE_TYPE: quorum
+      RABBITMQ_EXPECTED_NODES: "3"
+    deploy:
+      replicas: 3
+      placement:
+        preferences:
+          - spread: node.labels.swarm-node
+      update_config:
+        parallelism: 1
+        order: stop-first
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+
+  load-balancer:
+    image: nginx:alpine
+    configs:
+      - source: load_balancer_nginx_v2
+        target: /etc/nginx/nginx.conf
+    networks:
+      - hotel-net
+    deploy:
+      replicas: 3
+      placement:
+        preferences:
+          - spread: node.labels.swarm-node
+      update_config:
+        parallelism: 1
+        order: stop-first
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+
+  data-router:
+    image: haproxy:alpine
+    configs:
+      - source: data_router_haproxy_v1
+        target: /usr/local/etc/haproxy/haproxy.cfg
+    networks:
+      - hotel-net
+    healthcheck:
+      test: ["CMD-SHELL", "haproxy -c -f /usr/local/etc/haproxy/haproxy.cfg"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    deploy:
+      replicas: 3
+      placement:
+        preferences:
+          - spread: node.labels.swarm-node
+      update_config:
+        parallelism: 1
+        order: stop-first
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+
+  mariadb-1:
+    image: hotel/mariadb-galera:11.8
+    hostname: mariadb-1
+    environment:
+      GALERA_NODE_NAME: mariadb-1
+      GALERA_NODE_ADDRESS: mariadb-1
+      GALERA_CLUSTER_ADDRESS: gcomm://mariadb-1,mariadb-2,mariadb-3
+      GALERA_BOOTSTRAP: "true"
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    configs:
+      - source: galera_script
+        target: /scripts/iniciar-galera.sh
+        mode: 0755
+      - source: database_init
+        target: /docker-entrypoint-initdb.d/01-databases.sql
+        mode: 0444
+    volumes:
+      - mariadb1:/var/lib/mysql
+    networks:
+      - hotel-net
+    command: ["/scripts/iniciar-galera.sh"]
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.galera1 == true
+      restart_policy:
+        condition: on-failure
+        delay: 15s
+        max_attempts: 5
+      update_config:
+        parallelism: 1
+        order: stop-first
+
+  mariadb-2:
+    image: hotel/mariadb-galera:11.8
+    hostname: mariadb-2
+    environment:
+      GALERA_NODE_NAME: mariadb-2
+      GALERA_NODE_ADDRESS: mariadb-2
+      GALERA_CLUSTER_ADDRESS: gcomm://mariadb-1,mariadb-2,mariadb-3
+      GALERA_BOOTSTRAP: "false"
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    configs:
+      - source: galera_script
+        target: /scripts/iniciar-galera.sh
+        mode: 0755
+      - source: database_init
+        target: /docker-entrypoint-initdb.d/01-databases.sql
+        mode: 0444
+    volumes:
+      - mariadb2:/var/lib/mysql
+    networks:
+      - hotel-net
+    command: ["/scripts/iniciar-galera.sh"]
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.galera2 == true
+      restart_policy:
+        condition: on-failure
+        delay: 15s
+        max_attempts: 5
+      update_config:
+        parallelism: 1
+        order: stop-first
+
+  mariadb-3:
+    image: hotel/mariadb-galera:11.8
+    hostname: mariadb-3
+    environment:
+      GALERA_NODE_NAME: mariadb-3
+      GALERA_NODE_ADDRESS: mariadb-3
+      GALERA_CLUSTER_ADDRESS: gcomm://mariadb-1,mariadb-2,mariadb-3
+      GALERA_BOOTSTRAP: "false"
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    configs:
+      - source: galera_script
+        target: /scripts/iniciar-galera.sh
+        mode: 0755
+      - source: database_init
+        target: /docker-entrypoint-initdb.d/01-databases.sql
+        mode: 0444
+    volumes:
+      - mariadb3:/var/lib/mysql
+    networks:
+      - hotel-net
+    command: ["/scripts/iniciar-galera.sh"]
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.galera3 == true
+      restart_policy:
+        condition: on-failure
+        delay: 15s
+        max_attempts: 5
+      update_config:
+        parallelism: 1
+        order: stop-first
+
+  rabbit-1:
+    image: rabbitmq:3.13-management
+    hostname: rabbit-1
+    environment:
+      RABBITMQ_NODENAME: rabbit@rabbit-1
+      RABBITMQ_ROLE: master
+      RABBITMQ_MASTER_HOST: rabbit-1
+      RABBITMQ_ERLANG_COOKIE: "cookie-troque-isto-em-producao"
+      RABBITMQ_DEFAULT_USER: admin
+    secrets:
+      - rabbit_password
+    configs:
+      - source: rabbit_script_v2
+        target: /scripts/iniciar-rabbit.sh
+        mode: 0755
+    volumes:
+      - rabbit1:/var/lib/rabbitmq
+    networks:
+      - hotel-net
+    command: ["/scripts/iniciar-rabbit.sh"]
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.rabbit1 == true
+      restart_policy:
+        condition: on-failure
+        delay: 15s
+        max_attempts: 5
+
+  rabbit-2:
+    image: rabbitmq:3.13-management
+    hostname: rabbit-2
+    environment:
+      RABBITMQ_NODENAME: rabbit@rabbit-2
+      RABBITMQ_ROLE: join
+      RABBITMQ_MASTER_HOST: rabbit-1
+      RABBITMQ_ERLANG_COOKIE: "cookie-troque-isto-em-producao"
+      RABBITMQ_DEFAULT_USER: admin
+    secrets:
+      - rabbit_password
+    configs:
+      - source: rabbit_script_v2
+        target: /scripts/iniciar-rabbit.sh
+        mode: 0755
+    volumes:
+      - rabbit2:/var/lib/rabbitmq
+    networks:
+      - hotel-net
+    command: ["/scripts/iniciar-rabbit.sh"]
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.rabbit2 == true
+      restart_policy:
+        condition: on-failure
+        delay: 15s
+        max_attempts: 5
+
+  rabbit-3:
+    image: rabbitmq:3.13-management
+    hostname: rabbit-3
+    environment:
+      RABBITMQ_NODENAME: rabbit@rabbit-3
+      RABBITMQ_ROLE: join
+      RABBITMQ_MASTER_HOST: rabbit-1
+      RABBITMQ_ERLANG_COOKIE: "cookie-troque-isto-em-producao"
+      RABBITMQ_DEFAULT_USER: admin
+    secrets:
+      - rabbit_password
+    configs:
+      - source: rabbit_script_v2
+        target: /scripts/iniciar-rabbit.sh
+        mode: 0755
+    volumes:
+      - rabbit3:/var/lib/rabbitmq
+    networks:
+      - hotel-net
+    command: ["/scripts/iniciar-rabbit.sh"]
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.rabbit3 == true
+      restart_policy:
+        condition: on-failure
+        delay: 15s
+        max_attempts: 5
+
+secrets:
+  jwt:
+    external: true
+  db_password:
+    external: true
+  rabbit_password:
+    external: true
+
+configs:
+  galera_script:
+    file: ./scripts/iniciar-galera.sh
+  rabbit_script_v2:
+    file: ./scripts/iniciar-rabbit.sh
+  database_init:
+    file: ./scripts/init-databases.sql
+  load_balancer_nginx_v2:
+    file: ./nginx/load-balancer.conf
+  data_router_haproxy_v1:
+    file: ./haproxy/haproxy.cfg
+
+volumes:
+  mariadb1:
+  mariadb2:
+  mariadb3:
+  rabbit1:
+  rabbit2:
+  rabbit3:
+
+networks:
+  hotel-net:
+    driver: overlay
+    attachable: true

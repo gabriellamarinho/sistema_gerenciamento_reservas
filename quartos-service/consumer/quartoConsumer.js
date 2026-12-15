@@ -1,11 +1,22 @@
 const amqp = require('amqplib');
+const fs = require('fs');
 const Quarto = require('../models/quartoModel');
 
-const RABBITMQ_URL = process.env.RABBITMQ_URL || 'amqp://rabbitmq';
-const QUEUE_NAME = 'atualizar_status_quarto';
-// "quorum" no Kubernetes (fila replicada nos 3 nós); "classic" no docker-compose.
+const rabbitPassword = process.env.RABBITMQ_PASSWORD_FILE
+    ? fs.readFileSync(process.env.RABBITMQ_PASSWORD_FILE, 'utf8').trim()
+    : process.env.RABBITMQ_PASSWORD;
+const RABBITMQ_URL = process.env.RABBITMQ_URL || (
+    rabbitPassword
+        ? `amqp://${encodeURIComponent(process.env.RABBITMQ_USER || 'admin')}:${encodeURIComponent(rabbitPassword)}@${process.env.RABBIT_HOST || 'rabbit-1'}:5672`
+        : `amqp://${process.env.RABBIT_HOST || 'rabbit-1'}:5672`
+);
+const QUEUE_NAME = 'atualizar_status_quarto_quorum';
+// "quorum" na configuração distribuída do Swarm; "classic" no docker-compose.
 const QUEUE_TYPE = process.env.RABBITMQ_QUEUE_TYPE || 'classic';
 const RETRY_DELAY_MS = 5000;
+const EXPECTED_RABBIT_NODES = Number(
+    process.env.RABBITMQ_EXPECTED_NODES || (QUEUE_TYPE === 'quorum' ? 3 : 1)
+);
 
 function opcoesFila() {
     return QUEUE_TYPE === 'classic'
@@ -15,11 +26,37 @@ function opcoesFila() {
 
 const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+async function aguardarClusterRabbitMQ() {
+    const amqpUrl = new URL(RABBITMQ_URL);
+    const auth = Buffer.from(
+        `${decodeURIComponent(amqpUrl.username)}:${decodeURIComponent(amqpUrl.password)}`
+    ).toString('base64');
+    const managementUrl = new URL(`http://${amqpUrl.hostname}:15672/api/nodes`);
+
+    while (true) {
+        try {
+            const response = await fetch(managementUrl, {
+                headers: { Authorization: `Basic ${auth}` },
+                signal: AbortSignal.timeout(3000),
+            });
+            if (response.ok) {
+                const nodes = await response.json();
+                const running = nodes.filter((node) => node.running).length;
+                if (running >= EXPECTED_RABBIT_NODES) return;
+            }
+        } catch (error) {
+            console.warn(`Aguardando cluster RabbitMQ (${error.message})`);
+        }
+        await esperar(RETRY_DELAY_MS);
+    }
+}
+
 // Conecta, consome e, se a conexão cair (ex.: o nó do RabbitMQ saiu do ar),
 // volta a tentar até conseguir de novo.
 async function consumirEventos() {
     while (true) {
         try {
+            await aguardarClusterRabbitMQ();
             const connection = await amqp.connect(RABBITMQ_URL, { heartbeat: 10 });
             const fechada = new Promise((resolve) => connection.on('close', resolve));
             connection.on('error', (err) => console.error('❌ Erro na conexão com o RabbitMQ:', err.message));

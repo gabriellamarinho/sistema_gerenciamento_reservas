@@ -1,5 +1,9 @@
 const express = require('express');
+const fs = require('fs');
 require('dotenv').config(); 
+if (process.env.JWTSECRET_FILE) {
+  process.env.JWTSECRET = fs.readFileSync(process.env.JWTSECRET_FILE, 'utf8').trim();
+}
 const cors = require('cors');
 
 const sequelize = require('./config/database');
