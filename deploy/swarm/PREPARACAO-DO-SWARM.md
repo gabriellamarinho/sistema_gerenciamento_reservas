@@ -1,5 +1,8 @@
 # Preparação dos três computadores para o Docker Swarm
 
+> **Roteiro curto para o dia:** [CONECTAR-NOS.md](CONECTAR-NOS.md) (scripts `preparar-no.sh`,
+> `montar-cluster.sh`, `testar-sistema.sh` e `monitorar.sh` fazem quase tudo).
+
 Este guia prepara três computadores para executar o stack do sistema de reservas e deixa os comandos do dia organizados. Ele cobre a entrada dos nós, a distribuição das imagens, a restauração dos secrets e a validação pela LAN ou por VPN.
 
 ## Situação atual
@@ -83,7 +86,7 @@ Nesse caso façam o deploy com `--resolve-image never` (não consulta o Docker H
 na raiz do repositório. Se trocarem a tag (ex.: `1.1`), troquem também no `docker-stack.yml`.
 
 ```bash
-for s in front-service usuarios-service quartos-service reservas-service; do
+for s in front-service usuarios-service quartos-service reservas-service; do  # na raiz do repo
   docker build -t brurdgz/hotel-$s:1.0 $s && docker push brurdgz/hotel-$s:1.0
 done
 docker build -t brurdgz/hotel-mariadb-galera:11.8 -f deploy/swarm/Dockerfile.mariadb-galera deploy/swarm

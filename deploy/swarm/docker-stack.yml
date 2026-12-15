@@ -127,7 +127,7 @@ services:
   load-balancer:
     image: nginx:alpine
     configs:
-      - source: load_balancer_nginx_v2
+      - source: load_balancer_nginx_v3
         target: /etc/nginx/nginx.conf
     networks:
       - hotel-net
@@ -149,15 +149,16 @@ services:
   data-router:
     image: haproxy:alpine
     configs:
-      - source: data_router_haproxy_v2
+      - source: data_router_haproxy_v3
         target: /usr/local/etc/haproxy/haproxy.cfg
     networks:
       - hotel-net
+    # Sem healthcheck: o "haproxy -c" resolve o DNS de todos os nós e, com um
+    # nó fora, passava do tempo limite; o Swarm matava o data-router que estava
+    # funcionando e derrubava todas as conexões. Se o HAProxy morrer de verdade,
+    # o contêiner sai e o Swarm o recria.
     healthcheck:
-      test: ["CMD-SHELL", "haproxy -c -f /usr/local/etc/haproxy/haproxy.cfg"]
-      interval: 15s
-      timeout: 5s
-      retries: 3
+      disable: true
     deploy:
       replicas: 3
       placement:
@@ -290,7 +291,7 @@ services:
     secrets:
       - rabbit_password
     configs:
-      - source: rabbit_script_v2
+      - source: rabbit_script_v3
         target: /scripts/iniciar-rabbit.sh
         mode: 0755
     volumes:
@@ -319,7 +320,7 @@ services:
     secrets:
       - rabbit_password
     configs:
-      - source: rabbit_script_v2
+      - source: rabbit_script_v3
         target: /scripts/iniciar-rabbit.sh
         mode: 0755
     volumes:
@@ -348,7 +349,7 @@ services:
     secrets:
       - rabbit_password
     configs:
-      - source: rabbit_script_v2
+      - source: rabbit_script_v3
         target: /scripts/iniciar-rabbit.sh
         mode: 0755
     volumes:
@@ -376,13 +377,13 @@ secrets:
 configs:
   galera_script:
     file: ./scripts/iniciar-galera.sh
-  rabbit_script_v2:
+  rabbit_script_v3:
     file: ./scripts/iniciar-rabbit.sh
   database_init:
     file: ./scripts/init-databases.sql
-  load_balancer_nginx_v2:
+  load_balancer_nginx_v3:
     file: ./nginx/load-balancer.conf
-  data_router_haproxy_v2:
+  data_router_haproxy_v3:
     file: ./haproxy/haproxy.cfg
 
 volumes:

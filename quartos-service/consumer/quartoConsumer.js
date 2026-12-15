@@ -10,6 +10,12 @@ const RABBITMQ_URL = process.env.RABBITMQ_URL || (
         ? `amqp://${encodeURIComponent(process.env.RABBITMQ_USER || 'admin')}:${encodeURIComponent(rabbitPassword)}@${process.env.RABBIT_HOST || 'rabbit-1'}:5672`
         : `amqp://${process.env.RABBIT_HOST || 'rabbit-1'}:5672`
 );
+// O heartbeat do amqplib só vale se vier na URL (a opção { heartbeat } do
+// connect é ignorada). Com 5 s, uma conexão com um nó que caiu é detectada
+// em ~10 s; sem isso o padrão do servidor (60 s) fazia levar mais de 1 min.
+const AMQP_URL = RABBITMQ_URL.includes('heartbeat=')
+    ? RABBITMQ_URL
+    : `${RABBITMQ_URL}${RABBITMQ_URL.includes('?') ? '&' : '?'}heartbeat=5`;
 const QUEUE_NAME = 'atualizar_status_quarto_quorum';
 // "quorum" na configuração distribuída do Swarm; "classic" no docker-compose.
 const QUEUE_TYPE = process.env.RABBITMQ_QUEUE_TYPE || 'classic';
@@ -68,8 +74,10 @@ async function aguardarClusterRabbitMQ() {
 async function consumirEventos() {
     while (true) {
         try {
-            await aguardarClusterRabbitMQ();
-            const connection = await amqp.connect(RABBITMQ_URL, { heartbeat: 10 });
+            // Só na primeira conexão: nas reconexões o data-router já manda para
+            // um nó vivo, e esperar aqui atrasaria a volta durante uma falha.
+            if (!jaConectou) await aguardarClusterRabbitMQ();
+            const connection = await amqp.connect(AMQP_URL);
             const fechada = new Promise((resolve) => connection.on('close', resolve));
             connection.on('error', (err) => console.error('❌ Erro na conexão com o RabbitMQ:', err.message));
 

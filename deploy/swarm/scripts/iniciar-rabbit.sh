@@ -18,6 +18,17 @@ chmod 400 /var/lib/rabbitmq/.erlang.cookie
 chown rabbitmq:rabbitmq /var/lib/rabbitmq/.erlang.cookie
 chown -R rabbitmq:rabbitmq /var/lib/rabbitmq
 
+# Fila quorum sempre com 3 réplicas: se a fila foi criada antes de algum nó
+# entrar no cluster (ou um nó foi recriado), o RabbitMQ adiciona a réplica
+# que falta sozinho, em vez de a fila ficar só num nó.
+mkdir -p /etc/rabbitmq/conf.d
+cat > /etc/rabbitmq/conf.d/90-quorum.conf <<'CONF'
+quorum_queue.continuous_membership_reconciliation.enabled = true
+quorum_queue.continuous_membership_reconciliation.target_group_size = 3
+quorum_queue.continuous_membership_reconciliation.interval = 30000
+quorum_queue.continuous_membership_reconciliation.trigger_interval = 5000
+CONF
+
 gosu rabbitmq rabbitmq-server &
 SERVER_PID=$!
 
@@ -30,18 +41,20 @@ for i in $(seq 1 60); do
 done
 
 if [ "${ROLE}" = "join" ]; then
-  echo "=== Aguardando master ${MASTER} ==="
-  sleep 15
-
-  if gosu rabbitmq rabbitmqctl cluster_status 2>/dev/null | grep -q "rabbit@${MASTER}"; then
-    echo "=== Já está no cluster ==="
-  else
-    echo "=== Entrando no cluster ==="
-    gosu rabbitmq rabbitmqctl stop_app
-    gosu rabbitmq rabbitmqctl join_cluster "rabbit@${MASTER}" || \
-      echo "!!! join_cluster falhou; continuando..."
-    gosu rabbitmq rabbitmqctl start_app
-  fi
+  # Tenta entrar no cluster até conseguir (o master pode demorar a subir).
+  # Antes, uma falha aqui deixava o nó sozinho para sempre.
+  until gosu rabbitmq rabbitmqctl cluster_status 2>/dev/null | grep -q "rabbit@${MASTER}"; do
+    echo "=== Entrando no cluster de ${MASTER} ==="
+    gosu rabbitmq rabbitmqctl stop_app >/dev/null 2>&1 || true
+    if gosu rabbitmq rabbitmqctl join_cluster "rabbit@${MASTER}"; then
+      gosu rabbitmq rabbitmqctl start_app
+      break
+    fi
+    echo "!!! ${MASTER} ainda não aceitou; tentando de novo em 10 s"
+    gosu rabbitmq rabbitmqctl start_app >/dev/null 2>&1 || true
+    sleep 10
+  done
+  echo "=== No cluster ==="
 fi
 
 wait "${SERVER_PID}"

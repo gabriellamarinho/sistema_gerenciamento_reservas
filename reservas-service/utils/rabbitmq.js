@@ -9,6 +9,12 @@ const RABBITMQ_URL = process.env.RABBITMQ_URL || (
         ? `amqp://${encodeURIComponent(process.env.RABBITMQ_USER || 'admin')}:${encodeURIComponent(rabbitPassword)}@${process.env.RABBIT_HOST || 'rabbit-1'}:5672`
         : `amqp://${process.env.RABBIT_HOST || 'rabbit-1'}:5672`
 );
+// O heartbeat do amqplib só vale se vier na URL (a opção { heartbeat } do
+// connect é ignorada). Com 5 s, uma conexão com um nó que caiu é detectada
+// em ~10 s; sem isso o padrão do servidor (60 s) fazia levar mais de 1 min.
+const AMQP_URL = RABBITMQ_URL.includes('heartbeat=')
+    ? RABBITMQ_URL
+    : `${RABBITMQ_URL}${RABBITMQ_URL.includes('?') ? '&' : '?'}heartbeat=5`;
 const QUEUE_NAME = 'atualizar_status_quarto_quorum';
 // "quorum" no Swarm: a fila é replicada entre os 3 nós do RabbitMQ e
 // sobrevive à queda de um deles. "classic" (padrão) no docker-compose.
@@ -19,6 +25,7 @@ const EXPECTED_RABBIT_NODES = Number(
 );
 
 let channel = null;
+let conexaoAtual = null;
 let conectando = null;
 
 function opcoesFila() {
@@ -78,7 +85,7 @@ async function aguardarClusterRabbitMQ() {
 
 function agendarReconexao() {
     channel = null;
-    setTimeout(() => { connectRabbitMQ(); }, RETRY_DELAY_MS);
+    setTimeout(() => { if (!channel) connectRabbitMQ(); }, RETRY_DELAY_MS);
 }
 
 // Conecta (uma tentativa por vez) e reconecta sozinho quando a conexão cai,
@@ -89,10 +96,15 @@ async function connectRabbitMQ() {
 
     conectando = (async () => {
         try {
-            await aguardarClusterRabbitMQ();
-            const connection = await amqp.connect(RABBITMQ_URL, { heartbeat: 10 });
+            // Só na primeira conexão: nas reconexões o data-router já manda para
+            // um nó vivo, e esperar aqui atrasaria a volta durante uma falha.
+            if (!jaConectou) await aguardarClusterRabbitMQ();
+            const connection = await amqp.connect(AMQP_URL);
+            conexaoAtual = connection;
             connection.on('error', (err) => console.error('[RabbitMQ] Erro na conexão:', err.message));
             connection.on('close', () => {
+                if (conexaoAtual !== connection) return; // já descartada
+                conexaoAtual = null;
                 console.warn('[RabbitMQ] Conexão encerrada, reconectando...');
                 agendarReconexao();
             });
@@ -117,28 +129,47 @@ async function connectRabbitMQ() {
     return conectando;
 }
 
-// Publica o evento sem derrubar a requisição: se o broker estiver fora do ar,
-// a reserva continua gravada e o erro fica no log.
+// Descarta uma conexão suspeita (ex.: o nó do outro lado caiu e o TCP ainda
+// não percebeu). Fecha o socket na hora; a próxima tentativa abre outra.
+function descartarConexao() {
+    const conexao = conexaoAtual;
+    conexaoAtual = null;
+    channel = null;
+    if (!conexao) return;
+    try { conexao.connection.stream.destroy(); } catch { /* já fechada */ }
+    try { conexao.close().catch(() => {}); } catch { /* já fechada */ }
+}
+
+// Publica o evento sem derrubar a requisição. Tenta até 3 vezes, trocando de
+// conexão entre as tentativas (o data-router manda cada conexão nova para um
+// nó do RabbitMQ que está vivo). Se nada der certo, a reserva continua gravada
+// e o erro fica no log.
 async function enviarEventoAtualizacaoQuarto(numero_quarto, disponivel) {
     const evento = { numero_quarto, disponivel };
-    try {
-        // Sem conexão: tenta conectar, mas não segura a resposta por mais de 5 s
-        // (a reconexão continua em segundo plano).
-        const ch = channel || await comTimeout(
-            connectRabbitMQ(), TIMEOUT_PUBLICACAO_MS, 'RabbitMQ indisponível no momento'
-        );
-        if (!ch) throw new Error('sem conexão com o RabbitMQ');
-        await comTimeout(new Promise((resolve, reject) => {
-            ch.sendToQueue(
-                QUEUE_NAME,
-                Buffer.from(JSON.stringify(evento)),
-                { persistent: true },
-                (err) => err ? reject(err) : resolve()
+    const TENTATIVAS = 3;
+    for (let tentativa = 1; tentativa <= TENTATIVAS; tentativa++) {
+        try {
+            const ch = channel || await comTimeout(
+                connectRabbitMQ(), TIMEOUT_PUBLICACAO_MS, 'RabbitMQ indisponível no momento'
             );
-        }), TIMEOUT_PUBLICACAO_MS, 'sem confirmação do RabbitMQ');
-    } catch (error) {
-        console.error('[RabbitMQ] Não foi possível publicar o evento', evento, '-', error.message);
+            if (!ch) throw new Error('sem conexão com o RabbitMQ');
+            await comTimeout(new Promise((resolve, reject) => {
+                ch.sendToQueue(
+                    QUEUE_NAME,
+                    Buffer.from(JSON.stringify(evento)),
+                    { persistent: true },
+                    (err) => err ? reject(err) : resolve()
+                );
+            }), TIMEOUT_PUBLICACAO_MS, 'sem confirmação do RabbitMQ');
+            if (tentativa > 1) console.log(`[RabbitMQ] Evento publicado na tentativa ${tentativa}`, evento);
+            return;
+        } catch (error) {
+            console.error(`[RabbitMQ] Tentativa ${tentativa}/${TENTATIVAS} de publicar`, evento, '-', error.message);
+            descartarConexao();
+            if (tentativa < TENTATIVAS) await esperar(1000);
+        }
     }
+    console.error('[RabbitMQ] Não foi possível publicar o evento', evento);
 }
 
 module.exports = { enviarEventoAtualizacaoQuarto, connectRabbitMQ };
