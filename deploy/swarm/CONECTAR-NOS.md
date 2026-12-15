@@ -92,7 +92,8 @@ ser desligados), deixem o monitor rodando:
 Desliguem uma máquina (de preferência a que **está com o vIP**: `ip -br a | grep <VIP>`).
 Enquanto ela estiver fora, rodem `testar-sistema.sh <VIP>` para mostrar que login,
 cadastro e reserva continuam funcionando. Liguem de novo e mostrem `sudo docker node ls`
-voltando a `Ready` e `sudo docker stack services hotel` voltando a `3/3`.
+voltando a `Ready` e `sudo docker stack services hotel` voltando a `3/3`. Se algum serviço
+ficar `Pending` depois de 2–3 min, usem o `service update --force` da tabela abaixo.
 
 ## O que o ensaio mostrou (15/12, servidor + 2 VMs)
 
@@ -113,6 +114,7 @@ ser processado, mas não se perde.
 | `join` não conecta | firewall/rede: do nó 2, `nc -zv <IP_NO1> 2377`. A VM está em **Bridge**? |
 | `docker stack deploy` diz `context deadline exceeded` | rodem o `subir` de novo (é seguro) |
 | Serviço parado em `0/1` | `sudo docker service ps hotel_<serviço> --no-trunc` mostra o erro |
+| Máquina religou, mas os serviços dela ficam `Pending` | force-os: `for s in mariadb-N rabbit-N data-router front-service load-balancer usuarios-service quartos-service reservas-service; do sudo docker service update --force --detach hotel_$s; done` (N = número da máquina; detalhes em PREPARACAO-DO-SWARM.md) |
 | Nenhuma máquina pega o vIP | `journalctl -u keepalived -f`; o sistema responde em `curl http://<IP_DA_MAQUINA>/`? |
 | As 3 caíram juntas e o Galera não volta | seção "Se o Galera não voltar" em PREPARACAO-DO-SWARM.md |
 | Começar do zero | no nó 1, `montar-cluster.sh iniciar` de novo; nos outros, `sudo docker swarm leave --force`. Para apagar os dados também: `sudo docker volume rm $(sudo docker volume ls -q \| grep ^hotel_)` em cada máquina |

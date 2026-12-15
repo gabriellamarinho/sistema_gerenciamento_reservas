@@ -244,6 +244,29 @@ while true; do printf '%s ' "$(date +%T)"
 sleep 1; done
 ```
 
+### Se os serviços ficarem Pending depois de religar uma máquina
+
+Às vezes a máquina volta `Ready` (com os labels certos), mas as tarefas criadas enquanto
+ela estava fora ficam presas em `Pending` ("no suitable node") e o Swarm não as reavalia
+sozinho. Aconteceu no ensaio com `mariadb-3`, `rabbit-3` e a 3ª réplica de vários serviços.
+Vejam quais não estão completos:
+
+```bash
+sudo docker service ls
+```
+
+e forcem os serviços daquela máquina (troquem `N` pelo número dela: `mariadb-3`/`rabbit-3`
+para o nó 3, etc.):
+
+```bash
+for s in mariadb-N rabbit-N data-router front-service load-balancer usuarios-service quartos-service reservas-service; do
+  sudo docker service update --force --detach hotel_$s
+done
+```
+
+Em ~90 s tudo converge. Forçar um serviço que já está completo só reinicia as réplicas dele
+uma de cada vez, sem derrubar o sistema.
+
 ### Se o Galera não voltar depois de desligar as 3 máquinas
 
 Se as três caírem ao mesmo tempo (falta de energia), nenhuma fica marcada para recriar o
