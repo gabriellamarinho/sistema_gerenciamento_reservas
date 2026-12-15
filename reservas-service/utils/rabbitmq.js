@@ -28,15 +28,34 @@ function opcoesFila() {
 }
 
 const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Maioria do cluster (2 de 3): o mínimo para a fila quorum funcionar.
+const MAIORIA_RABBIT = Math.floor(EXPECTED_RABBIT_NODES / 2) + 1;
+// Limites de espera: a requisição nunca fica presa esperando o broker.
+const ESPERA_CLUSTER_MS = 120000;
+const TIMEOUT_PUBLICACAO_MS = 5000;
+let jaConectou = false;
 
+function comTimeout(promessa, ms, mensagem) {
+    let timer;
+    return Promise.race([
+        promessa,
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(mensagem)), ms); }),
+    ]).finally(() => clearTimeout(timer));
+}
+
+// Na PRIMEIRA conexão espera os 3 nós (a fila quorum nasce com 3 réplicas).
+// Nas reconexões basta a maioria: com uma máquina desligada sobram 2 nós e o
+// serviço precisa voltar a publicar mesmo assim.
 async function aguardarClusterRabbitMQ() {
     const amqpUrl = new URL(RABBITMQ_URL);
     const auth = Buffer.from(
         `${decodeURIComponent(amqpUrl.username)}:${decodeURIComponent(amqpUrl.password)}`
     ).toString('base64');
     const managementUrl = new URL(`http://${amqpUrl.hostname}:15672/api/nodes`);
+    const minimo = jaConectou ? MAIORIA_RABBIT : EXPECTED_RABBIT_NODES;
+    const limite = Date.now() + ESPERA_CLUSTER_MS;
 
-    while (true) {
+    while (Date.now() < limite) {
         try {
             const response = await fetch(managementUrl, {
                 headers: { Authorization: `Basic ${auth}` },
@@ -45,13 +64,16 @@ async function aguardarClusterRabbitMQ() {
             if (response.ok) {
                 const nodes = await response.json();
                 const running = nodes.filter((node) => node.running).length;
-                if (running >= EXPECTED_RABBIT_NODES) return;
+                if (running >= minimo) return;
+                // Passado o início, a maioria já basta.
+                if (running >= MAIORIA_RABBIT && Date.now() > limite - ESPERA_CLUSTER_MS / 2) return;
             }
         } catch (error) {
             console.warn(`[RabbitMQ] Aguardando cluster (${error.message})`);
         }
         await esperar(RETRY_DELAY_MS);
     }
+    console.warn('[RabbitMQ] Cluster incompleto após a espera; tentando conectar mesmo assim');
 }
 
 function agendarReconexao() {
@@ -80,6 +102,7 @@ async function connectRabbitMQ() {
             await ch.assertQueue(QUEUE_NAME, opcoesFila());
 
             channel = ch;
+            jaConectou = true;
             console.log(`[RabbitMQ] Conectado e fila criada: ${QUEUE_NAME} (${QUEUE_TYPE})`);
             return channel;
         } catch (error) {
@@ -99,16 +122,20 @@ async function connectRabbitMQ() {
 async function enviarEventoAtualizacaoQuarto(numero_quarto, disponivel) {
     const evento = { numero_quarto, disponivel };
     try {
-        const ch = channel || await connectRabbitMQ();
+        // Sem conexão: tenta conectar, mas não segura a resposta por mais de 5 s
+        // (a reconexão continua em segundo plano).
+        const ch = channel || await comTimeout(
+            connectRabbitMQ(), TIMEOUT_PUBLICACAO_MS, 'RabbitMQ indisponível no momento'
+        );
         if (!ch) throw new Error('sem conexão com o RabbitMQ');
-        await new Promise((resolve, reject) => {
+        await comTimeout(new Promise((resolve, reject) => {
             ch.sendToQueue(
                 QUEUE_NAME,
                 Buffer.from(JSON.stringify(evento)),
                 { persistent: true },
                 (err) => err ? reject(err) : resolve()
             );
-        });
+        }), TIMEOUT_PUBLICACAO_MS, 'sem confirmação do RabbitMQ');
     } catch (error) {
         console.error('[RabbitMQ] Não foi possível publicar o evento', evento, '-', error.message);
     }

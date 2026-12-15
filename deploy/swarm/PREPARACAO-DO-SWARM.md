@@ -10,7 +10,8 @@ O banco usa volumes locais. Os dados do volume MariaDB atual ficam no computador
 
 ## O que esta configuração entrega e limites
 
-- Aplicação web, APIs, balanceador HTTP e `data-router` têm três réplicas distribuídas pelos nós com o label `swarm-node`.
+- Aplicação web, APIs, balanceador HTTP e `data-router` têm três réplicas, **no máximo uma por nó** (`max_replicas_per_node: 1`). Com um nó fora, a terceira réplica fica pendente e volta sozinha para o nó quando ele religar.
+- Endereço único (vIP): o **keepalived** roda em cada máquina (fora do Swarm) e mantém um IP flutuante na máquina que está respondendo. Se ela cai, outra assume em ~3–5 s. Veja o passo 6.
 - MariaDB Galera tem três membros com volumes locais separados e replicação síncrona do próprio Galera. O HAProxy distribui conexões SQL pelos membros disponíveis.
 - RabbitMQ forma um cluster de três membros. As novas mensagens de atualização usam fila quorum, replicada pelo RabbitMQ.
 - Com a queda de um nó, Swarm mantém quorum de managers (2/3), Galera mantém quorum (2/3) e a fila quorum do RabbitMQ continua operando com maioria.
@@ -22,8 +23,8 @@ As réplicas de contêiner não copiam volumes locais. A persistência do banco 
 
 ### Preparar cada computador
 
-- Instalem Docker Engine e Docker CLI, ou Docker Desktop se o computador usar Windows/macOS. Mantenham versões compatíveis entre os três nós.
-- Para uma rede Swarm multi-host, prefiram Docker Engine Linux nativo ou uma VM Linux com interface de rede em bridge. O manager atual roda em Docker Desktop/WSL2; validem previamente que o IP anunciado pelo Engine é alcançável pelos outros computadores.
+- Usem **Linux com Docker Engine** nos três nós: Linux nativo ou VM Linux (VirtualBox) com a rede em **modo Bridge**. Mantenham versões compatíveis entre os três nós.
+- **Docker Desktop (Windows/macOS) não serve como nó.** O Engine dele roda numa VM interna, anuncia `127.0.0.1`, os outros computadores não alcançam as portas do Swarm e o keepalived não consegue anunciar o vIP. Num notebook Windows, criem uma VM Linux em Bridge e instalem o Docker Engine nela (`curl -fsSL https://get.docker.com | sudo sh`).
 - Escolham hostnames fáceis de reconhecer, por exemplo `hotel-node1`, `hotel-node2`, `hotel-node3`.
 - Reservem IPs fixos no DHCP da LAN para os três computadores. O manager precisa manter o mesmo IP. Docker recomenda endereço estável para o manager. [Docker: administrar um Swarm](https://docs.docker.com/engine/swarm/admin_guide/)
 - Confirmem em cada computador:
@@ -51,18 +52,21 @@ Antes de usar uma VPN para conectar redes distintas, confirmem que ela permite e
 
 ### Preparar imagens
 
-As imagens abaixo foram construídas localmente e não estão em um registry público:
+**Rebuildem as imagens** depois de qualquer `git pull`: o código do `quartos-service` e do
+`reservas-service` mudou (reconexão ao RabbitMQ com um nó fora). Na raiz do repositório:
 
-```text
-hotel/front-service:1.0
-hotel/usuarios-service:1.0
-hotel/quartos-service:1.0
-hotel/reservas-service:1.0
-hotel/mariadb-galera:11.8
-haproxy:alpine
+```bash
+docker build -t hotel/front-service:1.0    front-service
+docker build -t hotel/usuarios-service:1.0 usuarios-service
+docker build -t hotel/quartos-service:1.0  quartos-service
+docker build -t hotel/reservas-service:1.0 reservas-service
+docker build -t hotel/mariadb-galera:11.8  -f deploy/swarm/Dockerfile.mariadb-galera deploy/swarm
+docker pull haproxy:alpine
+docker pull nginx:alpine
+docker pull rabbitmq:3.13-management
 ```
 
-Para um teste simples, exportem as imagens do computador onde foram construídas e copiem o arquivo para os outros nós:
+Exportem **todas** as imagens que o stack usa (sem internet no campus, imagem que falta não sobe) e copiem o arquivo para os outros nós:
 
 ```bash
 docker save -o hotel-images.tar \
@@ -71,7 +75,9 @@ docker save -o hotel-images.tar \
   hotel/quartos-service:1.0 \
   hotel/reservas-service:1.0 \
   hotel/mariadb-galera:11.8 \
-  haproxy:alpine
+  haproxy:alpine \
+  nginx:alpine \
+  rabbitmq:3.13-management
 ```
 
 Em cada computador, carreguem o arquivo e verifiquem as tags:
@@ -173,6 +179,46 @@ docker stack deploy --resolve-image never -c docker-stack.yml hotel
 
 O serviço interno `data-router` tem três réplicas e encaminha conexões SQL aos nós Galera e AMQP aos nós RabbitMQ que respondem às verificações TCP. Os microsserviços usam esse endpoint comum. As filas novas de atualização de quartos usam o nome `atualizar_status_quarto_quorum` e tipo quorum; a fila antiga classic fica preservada durante a troca.
 
+> **Editou algum arquivo de configuração** (`haproxy.cfg`, `load-balancer.conf`, scripts)?
+> O Swarm não deixa mudar um `config` que já existe. Troque o nome dele no
+> `docker-stack.yml` (ex.: `data_router_haproxy_v2` → `_v3`, nos dois lugares) antes do
+> `docker stack deploy`, senão o deploy falha com "only updates to Labels are allowed".
+
+> Não usem o `docker-stack.single.yml` na apresentação: ele é de depuração (os serviços
+> ficam em `sleep infinity`).
+
+### 6. vIP com keepalived (o endereço único do sistema)
+
+Escolham um IP **livre** na rede, fora da faixa de DHCP (ex.: `.240`), e confirmem que
+ninguém responde (`ping -c2 <VIP>` com 100% de perda). Depois que o stack estiver no ar,
+rodem em **cada** máquina, a partir da raiz do repositório, mudando a `PRIORIDADE` e os
+`PEERS` (IPs das outras duas):
+
+```bash
+# máquina 1
+sudo VIP=<VIP> IFACE=<iface> PRIORIDADE=150 PEERS="<IP_NODE2> <IP_NODE3>" ./deploy/swarm/keepalived/configurar-keepalived.sh
+# máquina 2
+sudo VIP=<VIP> IFACE=<iface> PRIORIDADE=100 PEERS="<IP_NODE1> <IP_NODE3>" ./deploy/swarm/keepalived/configurar-keepalived.sh
+# máquina 3
+sudo VIP=<VIP> IFACE=<iface> PRIORIDADE=50  PEERS="<IP_NODE1> <IP_NODE2>" ./deploy/swarm/keepalived/configurar-keepalived.sh
+```
+
+O script instala o keepalived (precisa de internet na primeira vez; façam em casa se
+puderem) e grava `/etc/keepalived/keepalived.conf`. Exemplo do arquivo gerado:
+`deploy/swarm/keepalived/keepalived.conf`.
+
+Como funciona:
+- O vIP fica na máquina de maior prioridade **onde o sistema responde** (`curl` na porta 80).
+- Se essa máquina cai ou o sistema para de responder nela, outra assume o vIP em ~3–5 s.
+- `nopreempt`: quando a máquina volta, ela não toma o vIP de volta. Assim não há uma segunda
+  interrupção.
+- Unicast (`unicast_peer`): funciona em hotspot/Wi-Fi que bloqueia multicast.
+
+Conferir quem está com o vIP: `ip -br a | grep <VIP>` em cada máquina, ou
+`journalctl -u keepalived -f`.
+
+Acessem o sistema e rodem o monitor do professor **sempre pelo vIP**: `http://<VIP>/`.
+
 ## Exercício de falha dos nós
 
 Façam este exercício somente depois que os três nós estiverem `Ready`, os serviços estiverem convergidos e a fila quorum estiver criada. Registrem a saída dos health checks e `docker stack services hotel` antes e depois de cada falha.
@@ -183,20 +229,48 @@ Façam este exercício somente depois que os três nós estiverem `Ready`, os se
 
 Usem testes de leitura/escrita representativos da aplicação, além dos endpoints de saúde: um health check HTTP pode responder mesmo quando a operação de negócio ou o broker está indisponível. Não testem a falha de dois nós com dados que não possam ser recuperados.
 
+**Teste mais importante:** desliguem a máquina que **está com o vIP**. É o pior caso e
+mostra o keepalived trocando o endereço de máquina.
+
+**Monitor do professor** (num computador fora do cluster):
+
+```bash
+while true; do printf '%s ' "$(date +%T)"
+  curl -s -o /dev/null -m 2 -w '%{http_code}\n' http://<VIP>/;
+sleep 1; done
+```
+
+### Se o Galera não voltar depois de desligar as 3 máquinas
+
+Se as três caírem ao mesmo tempo (falta de energia), nenhuma fica marcada para recriar o
+cluster e os `mariadb-*` ficam reiniciando. Na máquina com os dados mais recentes
+(normalmente a última que estava no ar):
+
+```bash
+docker run --rm -v hotel_mariadb1:/var/lib/mysql alpine \
+  sed -i 's/safe_to_bootstrap: 0/safe_to_bootstrap: 1/' /var/lib/mysql/grastate.dat
+docker service update --force hotel_mariadb-1
+```
+
+(troquem `mariadb1`/`mariadb-1` pelo número daquela máquina). Os outros dois entram no
+cluster sozinhos em seguida.
+
 ## Testar pela LAN ou remotamente
 
 Na LAN, de um computador cliente, abram:
 
 ```text
-http://<IP_NODE1>/
+http://<VIP>/
 ```
+
+(o IP de um nó também funciona, mas para de responder se aquele nó cair; o vIP não.)
 
 Também podem conferir os três health checks:
 
 ```bash
-curl -i http://<IP_NODE1>/api/usuarios/health
-curl -i http://<IP_NODE1>/api/quartos/health
-curl -i http://<IP_NODE1>/api/reservas/health
+curl -i http://<VIP>/api/usuarios/health
+curl -i http://<VIP>/api/quartos/health
+curl -i http://<VIP>/api/reservas/health
 ```
 
 Para testar de outra rede, conectem primeiro o cliente e os nós à mesma VPN privada e usem o IP VPN de um dos nós. Mantenham o firewall permitindo as portas de Swarm entre os nós pela VPN; para o usuário final, basta permitir TCP 80 até um nó. Não encaminhem 2377, 7946 ou 4789 diretamente pelo roteador para a Internet.

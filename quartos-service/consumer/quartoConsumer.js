@@ -25,15 +25,24 @@ function opcoesFila() {
 }
 
 const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Maioria do cluster (2 de 3): o mínimo para a fila quorum funcionar.
+const MAIORIA_RABBIT = Math.floor(EXPECTED_RABBIT_NODES / 2) + 1;
+const ESPERA_CLUSTER_MS = 120000;
+let jaConectou = false;
 
+// Na PRIMEIRA conexão espera os 3 nós (a fila quorum nasce com 3 réplicas).
+// Nas reconexões basta a maioria: com uma máquina desligada sobram 2 nós e o
+// consumidor precisa voltar a processar mesmo assim.
 async function aguardarClusterRabbitMQ() {
     const amqpUrl = new URL(RABBITMQ_URL);
     const auth = Buffer.from(
         `${decodeURIComponent(amqpUrl.username)}:${decodeURIComponent(amqpUrl.password)}`
     ).toString('base64');
     const managementUrl = new URL(`http://${amqpUrl.hostname}:15672/api/nodes`);
+    const minimo = jaConectou ? MAIORIA_RABBIT : EXPECTED_RABBIT_NODES;
+    const limite = Date.now() + ESPERA_CLUSTER_MS;
 
-    while (true) {
+    while (Date.now() < limite) {
         try {
             const response = await fetch(managementUrl, {
                 headers: { Authorization: `Basic ${auth}` },
@@ -42,13 +51,16 @@ async function aguardarClusterRabbitMQ() {
             if (response.ok) {
                 const nodes = await response.json();
                 const running = nodes.filter((node) => node.running).length;
-                if (running >= EXPECTED_RABBIT_NODES) return;
+                if (running >= minimo) return;
+                // Passada metade da espera, a maioria já basta.
+                if (running >= MAIORIA_RABBIT && Date.now() > limite - ESPERA_CLUSTER_MS / 2) return;
             }
         } catch (error) {
             console.warn(`Aguardando cluster RabbitMQ (${error.message})`);
         }
         await esperar(RETRY_DELAY_MS);
     }
+    console.warn('Cluster RabbitMQ incompleto após a espera; tentando conectar mesmo assim');
 }
 
 // Conecta, consome e, se a conexão cair (ex.: o nó do RabbitMQ saiu do ar),
@@ -65,6 +77,7 @@ async function consumirEventos() {
             channel.on('error', (err) => console.error('❌ Erro no canal do RabbitMQ:', err.message));
             await channel.assertQueue(QUEUE_NAME, opcoesFila());
             await channel.prefetch(10);
+            jaConectou = true;
 
             console.log(`Conectado ao RabbitMQ e aguardando mensagens (${QUEUE_TYPE})...`);
 
