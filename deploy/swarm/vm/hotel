@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# hotel: comando unico da VM do cluster. Rode "hotel" sem argumentos para ajuda.
+set -uo pipefail
+DIR=/opt/hotel                       # copia de deploy/swarm do repositorio
+SEGREDOS=/home/hotel/segredos
+PORTA_TOKEN=8099
+
+[ "$(id -u)" = 0 ] || exec sudo -E "$0" "$@"
+
+IFACE=$(ip route show default | awk '{print $5; exit}')
+IP=$(ip -4 -o addr show dev "${IFACE:-lo}" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)
+estado_swarm() { docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null; }
+sou_manager() { [ "$(docker info --format '{{.Swarm.ControlAvailable}}' 2>/dev/null)" = true ]; }
+
+ajuda() {
+cat <<EOF
+
+  Hotel Swarm  |  esta VM: $(hostname)  IP ${IP:-SEM IP}  ($IFACE)  swarm: $(estado_swarm)
+
+  PASSO A PASSO (3 VMs, cada uma num computador do laboratorio, rede em Bridge):
+    0. todas:  hotel diag             internet e IP (ou: hotel diag servir / testar IP...)
+    1. nó 1:   hotel iniciar          cria o cluster e mostra o comando dos outros
+    2. nó 2:   hotel entrar 2 IP_NO1  entra no cluster
+       nó 3:   hotel entrar 3 IP_NO1
+    3. nó 1:   hotel subir            promove, rotula, cria segredos, faz o deploy e testa
+    4. todas:  hotel vip IP_LIVRE     liga o keepalived (o mesmo IP nas 3; veja hotel diag ips-livres)
+    5. fora:   hotel monitor IP_LIVRE 1 curl por segundo durante o teste de queda
+
+  OUTROS:  hotel status | hotel teste [IP] | hotel logs SERVICO | hotel reset
+EOF
+}
+
+renomear() {
+  local nome=$1
+  hostnamectl set-hostname "$nome"
+  sed -i "s/^127\.0\.1\.1.*/127.0.1.1 $nome/" /etc/hosts
+  grep -q "^127.0.1.1" /etc/hosts || echo "127.0.1.1 $nome" >> /etc/hosts
+}
+
+checar_ip() { [ -n "$IP" ] || { echo "Esta VM nao tem IP. Confira se a placa esta em modo Bridge no adaptador cabeado e rode: sudo networkctl reconfigure $IFACE"; exit 1; }; }
+
+case "${1:-}" in
+diag)
+  shift
+  if [ $# = 0 ]; then python3 $DIR/scripts/diagnostico-rede.py info
+  else python3 $DIR/scripts/diagnostico-rede.py "$@"; fi
+  ;;
+
+iniciar)
+  checar_ip
+  if [ "$(estado_swarm)" = active ]; then
+    echo "Esta VM ja esta num Swarm. Para recomecar do zero: hotel reset"; exit 1
+  fi
+  renomear no1
+  docker swarm init --advertise-addr "$IP" --data-path-addr "$IP" >/dev/null || exit 1
+  # Entrega o token de worker por 30 min para "hotel entrar" (nao precisa digitar)
+  mkdir -p /run/hotel-token
+  docker swarm join-token -q worker > /run/hotel-token/token
+  pkill -f "http.server $PORTA_TOKEN" 2>/dev/null
+  setsid timeout 1800 python3 -m http.server $PORTA_TOKEN -d /run/hotel-token >/dev/null 2>&1 < /dev/null &
+  echo
+  echo "Cluster criado. Este é o nó 1 (IP $IP)."
+  echo "Agora, nas outras VMs:"
+  echo "    nó 2:  hotel entrar 2 $IP"
+  echo "    nó 3:  hotel entrar 3 $IP"
+  echo "Depois, aqui:  hotel subir"
+  ;;
+
+entrar)
+  N=${2:-}; NO1=${3:-}
+  [[ "$N" =~ ^[23]$ && -n "$NO1" ]] || { echo "uso: hotel entrar 2|3 IP_DO_NO1"; exit 1; }
+  checar_ip
+  [ "$(estado_swarm)" = active ] && { echo "Esta VM ja esta num Swarm. Para recomecar: hotel reset"; exit 1; }
+  TOKEN=${4:-$(curl -fs -m 5 "http://$NO1:$PORTA_TOKEN/token")}
+  [ -n "$TOKEN" ] || { echo "Nao consegui buscar o token em $NO1:$PORTA_TOKEN. Rode 'hotel iniciar' no nó 1 (ou passe o token: hotel entrar $N $NO1 TOKEN)"; exit 1; }
+  renomear "no$N"
+  docker swarm join --advertise-addr "$IP" --data-path-addr "$IP" --token "$TOKEN" "$NO1:2377" || exit 1
+  echo "Pronto: esta VM é o nó $N. Quando os dois tiverem entrado, rode 'hotel subir' no nó 1."
+  ;;
+
+subir)
+  sou_manager || { echo "Rode no nó 1"; exit 1; }
+  cd $DIR
+  echo "Esperando no2 e no3 aparecerem como Ready..."
+  for _ in $(seq 60); do
+    prontos=$(docker node ls --format '{{.Hostname}} {{.Status}}' | grep -cE '^no[123] Ready')
+    [ "$prontos" = 3 ] && break; sleep 2
+  done
+  docker node ls
+  [ "$prontos" = 3 ] || { echo "Faltam nós (precisa de no1, no2 e no3 Ready)."; exit 1; }
+  for i in 1 2 3; do
+    docker node update --label-add galera$i=true --label-add rabbit$i=true --label-add swarm-node=node$i "no$i" >/dev/null
+  done
+  # 3 managers: o cluster continua de pé com qualquer um fora
+  docker node promote no2 no3 >/dev/null && echo "no2 e no3 promovidos a manager"
+  pkill -f "http.server $PORTA_TOKEN" 2>/dev/null
+  mkdir -p "$SEGREDOS"; chmod 700 "$SEGREDOS"
+  for s in jwt db_password rabbit_password; do
+    [ -f "$SEGREDOS/$s.txt" ] || (umask 077; openssl rand -hex 24 > "$SEGREDOS/$s.txt")
+    docker secret inspect "$s" >/dev/null 2>&1 || docker secret create "$s" "$SEGREDOS/$s.txt" >/dev/null
+  done
+  for _ in 1 2 3; do
+    if docker stack deploy -c docker-stack.yml hotel 2>&1 | grep -i error; then sleep 10; else break; fi
+  done
+  echo "Subindo os serviços (a 1ª vez leva uns 4-5 min)..."
+  for _ in $(seq 90); do
+    falta=$(docker stack services hotel --format '{{.Name}} {{.Replicas}}' | awk '{split($2,a,"/"); if (a[1]!=a[2]) print}')
+    [ -z "$falta" ] && break; sleep 10
+  done
+  docker stack services hotel
+  [ -z "$falta" ] || { echo "Ainda faltam réplicas:"; echo "$falta"; echo "Veja: hotel status"; exit 1; }
+  echo "Dando 1 min para RabbitMQ e Galera se acertarem..."; sleep 60
+  ./scripts/testar-sistema.sh "$IP"
+  echo
+  echo "Agora, nas 3 VMs: hotel vip IP_LIVRE   (escolha com: hotel diag ips-livres)"
+  ;;
+
+vip)
+  VIP=${2:-}; [ -n "$VIP" ] || { echo "uso: hotel vip IP_LIVRE (o mesmo nas 3 VMs)"; exit 1; }
+  sou_manager || { echo "Esta VM precisa ser manager (rode depois do 'hotel subir')"; exit 1; }
+  checar_ip
+  PEERS=$(docker node inspect $(docker node ls -q) --format '{{.Status.Addr}}' | grep -vx "$IP" | tr '\n' ' ')
+  case "$(hostname)" in no1) PRI=150;; no2) PRI=100;; *) PRI=50;; esac
+  VIP=$VIP IFACE=$IFACE PRIORIDADE=$PRI PEERS="$PEERS" NODE_IP=$IP $DIR/keepalived/configurar-keepalived.sh
+  ;;
+
+status)
+  docker node ls; echo; docker stack services hotel 2>/dev/null
+  echo; docker stack ps hotel --filter desired-state=running --format '{{.Name}}\t{{.Node}}\t{{.CurrentState}}\t{{.Error}}' 2>/dev/null | column -t -s $'\t'
+  ip -4 -br addr show dev "$IFACE"
+  ;;
+
+teste)   $DIR/scripts/testar-sistema.sh "${2:-$IP}" ;;
+monitor) $DIR/scripts/monitorar.sh "${2:?uso: hotel monitor VIP}" ;;
+logs)    docker service logs --tail 50 -f "hotel_${2:?uso: hotel logs galera1|rabbit1|reservas-service|...}" ;;
+
+reset)
+  read -rp "Isso tira esta VM do Swarm e APAGA os dados do banco e da fila nesta VM. Digite SIM: " r
+  [ "$r" = SIM ] || exit 1
+  systemctl stop keepalived 2>/dev/null
+  sou_manager && docker stack rm hotel 2>/dev/null && sleep 15
+  docker swarm leave --force 2>/dev/null
+  sleep 3
+  docker volume ls -q | grep '^hotel_' | xargs -r docker volume rm
+  rm -rf "$SEGREDOS"
+  renomear hotel
+  echo "VM limpa."
+  ;;
+
+*) ajuda ;;
+esac

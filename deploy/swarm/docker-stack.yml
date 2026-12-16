@@ -3,10 +3,15 @@ version: "3.8"
 services:
   front-service:
     image: brurdgz/hotel-front-service:1.0
+    # Porta 80 publicada em modo "host": cada máquina atende com a sua própria
+    # réplica do front (há uma por máquina). Na rede da sala, o routing mesh
+    # (modo ingress) falhava metade dos pedidos que iam para outra máquina, e o
+    # vIP do keepalived já faz o papel de endereço único: ele só fica numa
+    # máquina onde a porta 80 responde.
     ports:
       - target: 80
         published: 80
-        mode: ingress
+        mode: host
     networks:
       - hotel-net
     deploy:
